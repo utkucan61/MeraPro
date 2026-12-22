@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { TURKISH_DISTRICTS } from '../src/data/districts.ts';
+import { FISHING_KNOTS } from '../src/data/knots.ts';
 import { SPECIES_DATABASE, isSpeciesClosedOnDate } from '../src/data/species.ts';
 import { detectBasin, getCoastalWindEffect, getTurkishWindRose } from '../src/engine/basin.ts';
 import { buildDayPlanBriefing } from '../src/engine/planner.ts';
-import { buildDynamicRigAdvice } from '../src/engine/rigAdvisor.ts';
+import { buildDynamicRigAdvice, buildHourlyFishTip } from '../src/engine/rigAdvisor.ts';
 import {
   buildHourlyConditions,
   rankSpeciesForDay,
@@ -269,6 +270,11 @@ test('Dynamic Rig Advisor adjusts weight and lure color dynamically', () => {
   const a2 = buildDynamicRigAdvice(lufer, 'shore_bait', hRough, 20);
   assert.notEqual(a1.recommendedWeightText, a2.recommendedWeightText);
   assert.notDeepEqual(a1.recommendedLureColors, a2.recommendedLureColors);
+
+  const tip = buildHourlyFishTip(lufer, hRough, 82, 18);
+  assert.ok(tip.headline.includes('Lüfer'));
+  assert.ok(tip.quickPick.length > 5);
+  assert.equal(FISHING_KNOTS.length, 5);
 });
 
 console.log(`\nALL ${passed} V2.0 TESTS PASSED!`);

@@ -1,14 +1,18 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Ban,
   CheckCircle2,
   ChevronRight,
   Clock,
+  Lightbulb,
   ShieldAlert,
   X,
 } from 'lucide-react';
 import { BASIN_LABELS } from '../engine/basin.ts';
+import { buildHourlyFishTip } from '../engine/rigAdvisor.ts';
+import { triggerHaptic } from '../utils/haptics.ts';
 import type { DayGroup, ForecastBundle, SpeciesPrediction } from '../types/index.ts';
 
 interface SpeciesTabProps {
@@ -20,6 +24,7 @@ interface SpeciesTabProps {
   showBoatSpecies: boolean;
   onToggleBoatSpecies: () => void;
   onSelectDay: (dayIdx: number) => void;
+  onSelectHour: (hourIdx: number) => void;
   onSelectSpeciesForAdvice: (speciesId: string) => void;
 }
 
@@ -48,10 +53,12 @@ export const SpeciesTab: React.FC<SpeciesTabProps> = ({
   showBoatSpecies,
   onToggleBoatSpecies,
   onSelectDay,
+  onSelectHour,
   onSelectSpeciesForAdvice,
 }) => {
   const [filter, setFilter] = useState<FilterMode>('all');
   const [detailSpecies, setDetailSpecies] = useState<SpeciesPrediction | null>(null);
+  const [modalHourIdx, setModalHourIdx] = useState<number>(0);
 
   const hour = activeDay.hours[selectedHourIdx] ?? activeDay.hours[0];
 
@@ -61,6 +68,33 @@ export const SpeciesTab: React.FC<SpeciesTabProps> = ({
     return true;
   });
 
+  const handleOpenDetail = (item: SpeciesPrediction) => {
+    triggerHaptic('light');
+    // Default modal cursor to this fish's highest-scoring hour of the day!
+    let bestIdx = 0;
+    for (let i = 1; i < item.hourlyScores.length; i++) {
+      if (item.hourlyScores[i].score > item.hourlyScores[bestIdx].score) {
+        bestIdx = i;
+      }
+    }
+    setModalHourIdx(bestIdx);
+    setDetailSpecies(item);
+  };
+
+  // Live hour-specific fish tip for the tapped bar inside the 24h modal
+  const modalTip = useMemo(() => {
+    if (!detailSpecies) return null;
+    const safeIdx = Math.min(modalHourIdx, activeDay.hours.length - 1);
+    const hObj = activeDay.hours[safeIdx];
+    const scoreEntry = detailSpecies.hourlyScores[safeIdx];
+    if (!hObj || !scoreEntry) return null;
+    return {
+      hourObj: hObj,
+      score: scoreEntry.score,
+      tip: buildHourlyFishTip(detailSpecies.species, hObj, scoreEntry.score, bundle.depthM),
+    };
+  }, [detailSpecies, modalHourIdx, activeDay.hours, bundle.depthM]);
+
   return (
     <div className="space-y-3.5 pb-6">
       {/* Compact Day Switcher */}
@@ -68,7 +102,10 @@ export const SpeciesTab: React.FC<SpeciesTabProps> = ({
         {bundle.days.map((d, idx) => (
           <button
             key={d.dateStr}
-            onClick={() => onSelectDay(idx)}
+            onClick={() => {
+              triggerHaptic('light');
+              onSelectDay(idx);
+            }}
             className={`py-2 rounded-2xl text-xs font-bold transition-all ${
               idx === selectedDayIdx
                 ? 'mp-accent-btn'
@@ -94,7 +131,10 @@ export const SpeciesTab: React.FC<SpeciesTabProps> = ({
           </div>
           {!bundle.isFreshwater && (
             <button
-              onClick={onToggleBoatSpecies}
+              onClick={() => {
+                triggerHaptic('light');
+                onToggleBoatSpecies();
+              }}
               className={`text-[10px] px-2.5 py-1 rounded-xl border font-semibold shrink-0 ${
                 showBoatSpecies
                   ? 'mp-accent-pill'
@@ -116,7 +156,10 @@ export const SpeciesTab: React.FC<SpeciesTabProps> = ({
           ).map(([id, label]) => (
             <button
               key={id}
-              onClick={() => setFilter(id)}
+              onClick={() => {
+                triggerHaptic('light');
+                setFilter(id);
+              }}
               className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
                 filter === id
                   ? 'mp-accent-btn'
@@ -129,7 +172,7 @@ export const SpeciesTab: React.FC<SpeciesTabProps> = ({
         </div>
       </div>
 
-      {/* Ranked Fish Cards — Tap Card to Open 24h Species Activity Modal */}
+      {/* Ranked Fish Cards */}
       {list.length === 0 ? (
         <div className="mp-card p-6 text-center text-sm text-[var(--text-secondary)]">
           Bu filtrede tür bulunamadı. “Tümü” sekmesine dokunabilirsin.
@@ -144,7 +187,7 @@ export const SpeciesTab: React.FC<SpeciesTabProps> = ({
             return (
               <div
                 key={item.species.id}
-                onClick={() => setDetailSpecies(item)}
+                onClick={() => handleOpenDetail(item)}
                 className={`mp-card p-3.5 space-y-2.5 cursor-pointer active:scale-[0.99] transition-transform ${
                   item.isClosedToday ? 'border-rose-500/45 bg-rose-950/20' : ''
                 }`}
@@ -176,7 +219,6 @@ export const SpeciesTab: React.FC<SpeciesTabProps> = ({
                   </div>
                 </div>
 
-                {/* Active Time Range Row */}
                 <div className="mp-card-soft px-3 py-2 flex items-center justify-between gap-2 text-xs">
                   <span className="flex items-center gap-1.5 text-[var(--text-secondary)] shrink-0">
                     <Clock className="w-3.5 h-3.5 text-amber-400" />
@@ -185,7 +227,6 @@ export const SpeciesTab: React.FC<SpeciesTabProps> = ({
                   <span className="font-bold text-amber-300 truncate">{windowsStr}</span>
                 </div>
 
-                {/* Caution note (e.g. İskorpit venomous spines) */}
                 {item.species.cautionNote && (
                   <div className="flex items-center gap-1.5 text-[11px] text-amber-300 bg-amber-950/40 border border-amber-500/30 rounded-xl px-2.5 py-1.5">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
@@ -193,7 +234,6 @@ export const SpeciesTab: React.FC<SpeciesTabProps> = ({
                   </div>
                 )}
 
-                {/* Legal 6/2 Badge */}
                 {item.isClosedToday ? (
                   <div className="flex items-start gap-2 rounded-xl bg-rose-500/15 border border-rose-500/35 px-3 py-2 text-xs text-rose-200">
                     <Ban className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
@@ -213,7 +253,7 @@ export const SpeciesTab: React.FC<SpeciesTabProps> = ({
                         : 'Özel boy yok'}
                     </span>
                     <span className="text-[var(--accent)] font-semibold flex items-center gap-0.5">
-                      24s Grafik & Takım <ChevronRight className="w-3.5 h-3.5" />
+                      24s Grafik & İpucu <ChevronRight className="w-3.5 h-3.5" />
                     </span>
                   </div>
                 )}
@@ -223,7 +263,6 @@ export const SpeciesTab: React.FC<SpeciesTabProps> = ({
         </div>
       )}
 
-      {/* Legal Footer */}
       <div className="flex items-start gap-2 text-[11px] text-[var(--text-secondary)] px-1">
         <ShieldAlert className="w-4 h-4 shrink-0 opacity-60 mt-0.5" />
         <p>
@@ -232,112 +271,134 @@ export const SpeciesTab: React.FC<SpeciesTabProps> = ({
         </p>
       </div>
 
-      {/* 24-Hour Per-Fish Activity Modal */}
-      {detailSpecies && (
-        <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end justify-center p-2.5"
-          onClick={() => setDetailSpecies(null)}
-        >
+      {/* Interactive 24-Hour Per-Fish Activity & Hour-Specific Tip Modal (Portaled to document.body) */}
+      {detailSpecies &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            className="w-full max-w-xl mp-card p-4 space-y-3.5 animate-modal-up max-h-[85vh] overflow-y-auto"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-2.5 safe-bottom"
+            onClick={() => setDetailSpecies(null)}
           >
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h3 className="text-lg font-extrabold">{detailSpecies.species.nameTr}</h3>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  {activeDay.fullLabel} • Saatlik Kıyı Aktivitesi
-                </p>
+            <div
+              className="w-full max-w-xl mp-card p-4 space-y-3.5 animate-modal-up max-h-[86vh] overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-lg font-extrabold">{detailSpecies.species.nameTr}</h3>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    {activeDay.fullLabel} • İpucu için grafiğin saatine dokun
+                  </p>
+                </div>
+                <button
+                  onClick={() => setDetailSpecies(null)}
+                  className="p-2 rounded-xl mp-card-soft text-[var(--text-secondary)]"
+                  aria-label="Kapat"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
+
+              {/* Active Ranges Summary */}
+              <div className="mp-card-soft p-2.5 px-3 flex items-center justify-between text-xs">
+                <span className="text-[var(--text-secondary)]">En Verimli Saat Aralığı</span>
+                <span className="font-bold text-amber-300">
+                  {detailSpecies.activeWindows.length > 0
+                    ? detailSpecies.activeWindows
+                        .map((w) => `${w.startHour}–${w.endHour}`)
+                        .join(' • ')
+                    : 'Düşük aktivite'}
+                </span>
+              </div>
+
+              {/* Tappable 24h Bar Chart */}
+              <div className="overflow-x-auto pb-1">
+                <div className="flex items-end gap-1 min-w-max h-32 pt-2">
+                  {detailSpecies.hourlyScores.map((hs, idx) => {
+                    const isPicked = idx === modalHourIdx;
+                    const barH = Math.max(12, Math.round((hs.score / 100) * 78));
+                    const c = barHex(hs.score);
+                    return (
+                      <button
+                        key={hs.time}
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setModalHourIdx(idx);
+                        }}
+                        className={`flex flex-col items-center justify-end w-8 rounded-xl py-1 transition-all duration-200 ${
+                          isPicked
+                            ? 'bg-white/12 ring-1 ring-[var(--accent)] scale-[1.05]'
+                            : 'hover:bg-white/5'
+                        }`}
+                      >
+                        <span
+                          className={`text-[9px] font-bold mb-1 ${
+                            isPicked ? 'text-white' : 'text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          {hs.score}
+                        </span>
+                        <div
+                          className="w-4 rounded-t-md transition-all duration-300"
+                          style={{
+                            height: `${barH}px`,
+                            background: `linear-gradient(180deg, ${c} 0%, ${c}55 100%)`,
+                            opacity: isPicked ? 1 : 0.72,
+                          }}
+                        />
+                        <span className="text-[9px] text-[var(--text-secondary)] mt-1">
+                          {String(hs.hourOfDay).padStart(2, '0')}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Live Dynamic Fish Tip Card for Selected Hour */}
+              {modalTip && (
+                <div className="rounded-2xl border border-[var(--border-accent)] bg-[var(--accent-soft)] p-3 space-y-1.5 text-xs">
+                  <div className="flex items-center gap-1.5 font-extrabold text-[var(--accent)]">
+                    <Lightbulb className="w-4 h-4 shrink-0" />
+                    <span>{modalTip.tip.headline}</span>
+                  </div>
+                  <p className="text-[var(--text-primary)] leading-relaxed">
+                    {modalTip.tip.tactic}
+                  </p>
+                  <div className="pt-1 text-[11px] font-semibold text-amber-200 border-t border-white/10">
+                    🎯 {modalTip.tip.quickPick}
+                  </div>
+                </div>
+              )}
+
+              {detailSpecies.species.cautionNote && (
+                <div className="rounded-xl bg-amber-950/50 border border-amber-500/40 p-2.5 text-xs text-amber-200">
+                  {detailSpecies.species.cautionNote}
+                </div>
+              )}
+
+              <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                {detailSpecies.species.legal.sourceNote}
+              </p>
+
               <button
-                onClick={() => setDetailSpecies(null)}
-                className="p-2 rounded-xl mp-card-soft text-[var(--text-secondary)]"
+                onClick={() => {
+                  triggerHaptic('medium');
+                  const id = detailSpecies.species.id;
+                  const pickedHour = modalHourIdx;
+                  setDetailSpecies(null);
+                  onSelectHour(pickedHour);
+                  onSelectSpeciesForAdvice(id);
+                }}
+                className="w-full py-3 rounded-2xl mp-accent-btn text-sm flex items-center justify-center gap-1.5"
               >
-                <X className="w-4 h-4" />
+                <span>Bu Saatin Takım & Yem Önerisini Aç</span>
+                <ChevronRight className="w-4 h-4" />
               </button>
             </div>
-
-            {/* Active Ranges Summary */}
-            <div className="mp-card-soft p-3 flex items-center justify-between text-xs">
-              <span className="text-[var(--text-secondary)]">En Verimli Saat Aralığı</span>
-              <span className="font-bold text-amber-300">
-                {detailSpecies.activeWindows.length > 0
-                  ? detailSpecies.activeWindows
-                      .map((w) => `${w.startHour}–${w.endHour}`)
-                      .join(' • ')
-                  : 'Düşük aktivite'}
-              </span>
-            </div>
-
-            {/* Per-Species 24h Bar Chart */}
-            <div className="overflow-x-auto pb-1">
-              <div className="flex items-end gap-1.5 min-w-max h-32 pt-2">
-                {detailSpecies.hourlyScores.map((hs) => {
-                  const barH = Math.max(10, Math.round((hs.score / 100) * 80));
-                  const c = barHex(hs.score);
-                  return (
-                    <div key={hs.time} className="flex flex-col items-center justify-end w-7">
-                      <span className="text-[9px] font-bold text-[var(--text-secondary)] mb-1">
-                        {hs.score}
-                      </span>
-                      <div
-                        className="w-4 rounded-t-md"
-                        style={{
-                          height: `${barH}px`,
-                          background: `linear-gradient(180deg, ${c} 0%, ${c}55 100%)`,
-                        }}
-                      />
-                      <span className="text-[9px] text-[var(--text-secondary)] mt-1">
-                        {String(hs.hourOfDay).padStart(2, '0')}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Why Factors */}
-            <div className="flex flex-wrap gap-1.5">
-              {detailSpecies.reasons.map((r, i) => (
-                <span
-                  key={i}
-                  className={`text-[11px] px-2.5 py-1 rounded-xl border ${
-                    r.impact === 'positive'
-                      ? 'bg-emerald-500/12 text-emerald-300 border-emerald-500/25'
-                      : r.impact === 'negative'
-                      ? 'bg-rose-500/12 text-rose-300 border-rose-500/25'
-                      : 'bg-slate-700/35 text-slate-300 border-slate-600/35'
-                  }`}
-                >
-                  {r.label} • {r.detail}
-                </span>
-              ))}
-            </div>
-
-            {detailSpecies.species.cautionNote && (
-              <div className="rounded-xl bg-amber-950/50 border border-amber-500/40 p-2.5 text-xs text-amber-200">
-                {detailSpecies.species.cautionNote}
-              </div>
-            )}
-
-            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-              {detailSpecies.species.shortBehaviorNote} ({detailSpecies.species.legal.sourceNote})
-            </p>
-
-            <button
-              onClick={() => {
-                const id = detailSpecies.species.id;
-                setDetailSpecies(null);
-                onSelectSpeciesForAdvice(id);
-              }}
-              className="w-full py-3 rounded-2xl mp-accent-btn text-sm flex items-center justify-center gap-1.5"
-            >
-              <span>Takım Özellikleri & Yem Önerisini Aç</span>
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

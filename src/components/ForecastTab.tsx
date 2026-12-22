@@ -1,23 +1,26 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Clock,
   Compass,
   Droplets,
   Gauge,
   Moon,
+  Share2,
   Sparkles,
   Sunrise,
   Sunset,
   Thermometer,
   Waves,
   Wind,
-  CheckCircle2,
 } from 'lucide-react';
 import { buildDayPlanBriefing } from '../engine/planner.ts';
 import { formatHHMM } from '../engine/solunar.ts';
+import { triggerHaptic } from '../utils/haptics.ts';
 import type {
   DayGroup,
   ForecastBundle,
@@ -49,6 +52,35 @@ function scoreTextClass(score: number): string {
   return 'text-rose-400';
 }
 
+/** Computes friendly live countdown to today's best fishing window */
+function getBestWindowCountdown(day: DayGroup, isToday: boolean): string | null {
+  if (!isToday || day.hours.length === 0) return null;
+  const startStr = day.bestWindow.startTime; // HH:MM
+  const endStr = day.bestWindow.endTime;
+  if (!startStr || startStr === '--:--') return null;
+
+  const now = new Date();
+  const [sh, sm] = startStr.split(':').map(Number);
+  const [eh, em] = endStr.split(':').map(Number);
+  const startDt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), sh, sm || 0);
+  const endDt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), eh, em || 0);
+  if (endDt.getTime() <= startDt.getTime()) {
+    endDt.setHours(endDt.getHours() + 2);
+  }
+
+  const nowMs = now.getTime();
+  if (nowMs >= startDt.getTime() && nowMs <= endDt.getTime()) {
+    return 'Şu an en verimli penceredesin!';
+  }
+  const diffMin = Math.round((startDt.getTime() - nowMs) / 60000);
+  if (diffMin > 0 && diffMin < 1440) {
+    const hrs = Math.floor(diffMin / 60);
+    const mins = diffMin % 60;
+    return hrs > 0 ? `En iyi saate ${hrs} sa ${mins} dk kaldı` : `En iyi saate ${mins} dk kaldı`;
+  }
+  return null;
+}
+
 export const ForecastTab: React.FC<ForecastTabProps> = ({
   bundle,
   selectedDayIdx,
@@ -61,11 +93,11 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
 }) => {
   const [plannerOpen, setPlannerOpen] = useState(true);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [shareToast, setShareToast] = useState<string | null>(null);
 
   const activeDay: DayGroup | undefined =
     bundle.days[selectedDayIdx] ?? bundle.days[0];
-  const hour =
-    activeDay?.hours[selectedHourIdx] ?? activeDay?.hours[0];
+  const hour = activeDay?.hours[selectedHourIdx] ?? activeDay?.hours[0];
 
   const briefing = useMemo(() => {
     if (!activeDay) return null;
@@ -82,6 +114,10 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
   const top3 = daySpeciesRanking.filter((s) => !s.isClosedToday).slice(0, 3);
   const liquidTopPct = Math.max(8, Math.min(92, 100 - hour.overallScore));
   const orbColor = scoreColorHex(hour.overallScore);
+  const countdownText = getBestWindowCountdown(activeDay, selectedDayIdx === 0);
+
+  // Best day across the 4-day strip gets a subtle star highlight
+  const bestDayPeak = Math.max(...bundle.days.map((d) => d.bestWindow.peakScore));
 
   const verdictStyle =
     briefing.verdict === 'excellent'
@@ -92,22 +128,81 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
       ? 'bg-rose-500/15 text-rose-300 border-rose-500/35'
       : 'bg-amber-500/15 text-amber-300 border-amber-500/35';
 
+  const handleShareTripPlan = async () => {
+    triggerHaptic('medium');
+    const mapsLink = `https://maps.google.com/?q=${bundle.spot.lat.toFixed(5)},${bundle.spot.lon.toFixed(5)}`;
+    const targetsLine =
+      briefing.topTargets.length > 0 ? briefing.topTargets.join(', ') : 'Kıyı türleri';
+    const gearLine =
+      briefing.gearChecklist.length > 0 ? briefing.gearChecklist.join(' | ') : 'Standart kıyı takımı';
+
+    const message = [
+      `🎣 MeraPro Av Planı — ${bundle.spot.name}`,
+      `📅 ${activeDay.shortLabel} (${activeDay.fullLabel})`,
+      `⏰ En Verimli Saat: ${briefing.bestWindowsText}`,
+      `🐟 Öne Çıkanlar: ${targetsLine}`,
+      `💨 Hava: ${hour.windRoseTr} ${Math.round(hour.windSpeedKmh)} km/s (${hour.coastalWind.label}) • Su: ${hour.waterTempC}°C • ${Math.round(hour.pressureHpa)} hPa`,
+      `🎒 Yanına Al: ${gearLine}`,
+      `📍 Konum: ${mapsLink}`,
+    ].join('\n');
+
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: `MeraPro Av Planı — ${bundle.spot.name}`,
+          text: message,
+        });
+        setShareToast('Paylaşım penceresi açıldı.');
+        setTimeout(() => setShareToast(null), 3000);
+        return;
+      }
+    } catch {
+      // User dismissed or unsupported -> fall back to clipboard
+    }
+
+    try {
+      await navigator.clipboard.writeText(message);
+      setShareToast('Av planı kopyalandı — WhatsApp’a yapıştırabilirsin!');
+      setTimeout(() => setShareToast(null), 3500);
+    } catch {
+      setShareToast('Paylaşım kopyalanamadı.');
+      setTimeout(() => setShareToast(null), 3000);
+    }
+  };
+
+  // Dynamic wave amplitude for mini live wave visual
+  const waveAmp =
+    hour.waveHeightM !== null ? Math.min(8, Math.max(2, hour.waveHeightM * 5)) : 2;
+
   return (
     <div className="space-y-4 pb-6">
-      {/* 4-Day Selector Tabs (Bugün / Yarın / +2 / +3) */}
+      {/* 4-Day Selector Tabs */}
       <div className="grid grid-cols-4 gap-1.5">
         {bundle.days.map((d, idx) => {
           const active = idx === selectedDayIdx;
+          const isTopDay = d.bestWindow.peakScore === bestDayPeak && bundle.days.length > 1;
           return (
             <button
               key={d.dateStr}
-              onClick={() => onSelectDay(idx)}
-              className={`rounded-2xl py-2 px-1.5 text-center transition-all duration-200 ${
+              onClick={() => {
+                triggerHaptic('light');
+                onSelectDay(idx);
+              }}
+              className={`relative rounded-2xl py-2 px-1.5 text-center transition-all duration-200 ${
                 active
                   ? 'mp-accent-btn shadow-md scale-[1.02]'
                   : 'mp-card-soft text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
+              {isTopDay && (
+                <span
+                  className={`absolute -top-1.5 right-1.5 text-[9px] px-1 rounded-full font-bold ${
+                    active ? 'bg-black/30 text-white' : 'bg-amber-400/20 text-amber-300'
+                  }`}
+                >
+                  ★
+                </span>
+              )}
               <div className="text-xs font-bold truncate">{d.shortLabel}</div>
               <div
                 className={`text-[10px] mt-0.5 font-semibold ${
@@ -136,19 +231,19 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
         </div>
       )}
 
-      {/* Hero Animated Liquid-Wave Score Card */}
+      {/* Hero Animated Liquid-Wave Score Orb with Swimming Fish & Bubbles */}
       <div className="mp-card p-4 overflow-hidden relative">
         <div className="flex items-center gap-4">
-          {/* Animated Liquid Ocean Wave Orb */}
+          {/* Animated Liquid Ocean Wave + Swimming Fish Orb */}
           <div
             className="relative w-28 h-28 rounded-full overflow-hidden shrink-0 border-2 flex items-center justify-center"
             style={{
               borderColor: `${orbColor}55`,
               boxShadow: `0 0 28px -4px var(--orb-glow)`,
-              backgroundColor: 'rgba(6, 16, 29, 0.72)',
+              backgroundColor: 'rgba(6, 16, 29, 0.76)',
             }}
           >
-            {/* Animated Wave Fill */}
+            {/* Wave Fill + Underwater Fish & Bubbles */}
             <div
               className="absolute inset-x-0 bottom-0 transition-all duration-700 ease-out"
               style={{ top: `${liquidTopPct}%` }}
@@ -175,12 +270,39 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
                   fillOpacity="0.22"
                 />
               </svg>
+
+              {/* Underwater body */}
               <div
-                className="w-full h-full"
+                className="w-full h-full relative overflow-hidden"
                 style={{
-                  background: `linear-gradient(180deg, ${orbColor}48 0%, ${orbColor}18 100%)`,
+                  background: `linear-gradient(180deg, ${orbColor}45 0%, ${orbColor}14 100%)`,
                 }}
-              />
+              >
+                {/* Gently Swimming Stylized Fish Silhouette */}
+                <svg
+                  viewBox="0 0 36 18"
+                  className={`w-7 h-3.5 absolute top-3 left-0 ${
+                    hour.overallScore >= 65 ? 'fish-swim-active' : 'fish-swim-calm'
+                  }`}
+                >
+                  <path
+                    d="M32 9 C26 3, 14 2, 7 8 L2 4 C3 7, 3 11, 2 14 L7 10 C14 16, 26 15, 32 9 Z"
+                    fill={orbColor}
+                    fillOpacity="0.55"
+                  />
+                  <circle cx="26" cy="8" r="1.2" fill="#08111e" />
+                </svg>
+
+                {/* Rising Micro Bubbles */}
+                <span
+                  className="w-1.5 h-1.5 rounded-full absolute bottom-1 left-7 bubble-rise-1"
+                  style={{ backgroundColor: `${orbColor}99` }}
+                />
+                <span
+                  className="w-1 h-1 rounded-full absolute bottom-1 right-8 bubble-rise-2"
+                  style={{ backgroundColor: `${orbColor}88` }}
+                />
+              </div>
             </div>
 
             {/* Score Foreground */}
@@ -194,8 +316,8 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
             </div>
           </div>
 
-          {/* Right: Selected Time + Best Window */}
-          <div className="flex-1 min-w-0 space-y-2.5">
+          {/* Right: Selected Time + Best Window + Countdown */}
+          <div className="flex-1 min-w-0 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="mp-accent-pill text-[11px] font-bold px-2.5 py-0.5 rounded-full">
                 {selectedDayIdx === 0 && selectedHourIdx === 0
@@ -205,6 +327,7 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
               {(selectedDayIdx !== 0 || selectedHourIdx !== 0) && (
                 <button
                   onClick={() => {
+                    triggerHaptic('light');
                     onSelectDay(0);
                     onSelectHour(0);
                   }}
@@ -231,6 +354,13 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
                 {activeDay.bestWindow.summary}
               </div>
             </div>
+
+            {countdownText && (
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300 px-1">
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{countdownText}</span>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -253,7 +383,10 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
               return (
                 <button
                   key={h.time}
-                  onClick={() => onSelectHour(idx)}
+                  onClick={() => {
+                    triggerHaptic('light');
+                    onSelectHour(idx);
+                  }}
                   className={`flex flex-col items-center justify-end w-8 rounded-xl py-1 transition-all duration-200 ${
                     isSelected
                       ? 'bg-white/10 ring-1 ring-[var(--accent)] scale-[1.04]'
@@ -308,10 +441,13 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
         </div>
       </div>
 
-      {/* Smart AI-Style "Av Planlayıcı" Card */}
+      {/* Smart "Av Planlayıcı" Card + 1-Tap WhatsApp Share */}
       <div className="mp-card overflow-hidden">
         <button
-          onClick={() => setPlannerOpen((v) => !v)}
+          onClick={() => {
+            triggerHaptic('light');
+            setPlannerOpen((v) => !v);
+          }}
           className="w-full p-3.5 flex items-center justify-between text-left"
         >
           <div className="flex items-center gap-2">
@@ -336,9 +472,13 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
 
         {plannerOpen && (
           <div className="px-3.5 pb-3.5 space-y-2.5 text-xs animate-tab-in">
-            <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-bold ${verdictStyle}`}>
+            <div
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-bold ${verdictStyle}`}
+            >
               <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>{briefing.verdictTitle} • En İyi: {briefing.bestWindowsText}</span>
+              <span>
+                {briefing.verdictTitle} • En İyi: {briefing.bestWindowsText}
+              </span>
             </div>
 
             <p className="text-slate-200 leading-relaxed">{briefing.summaryParagraph}</p>
@@ -363,6 +503,18 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
                   </div>
                 ))}
               </div>
+            )}
+
+            {/* 1-Tap WhatsApp Friend Share Button */}
+            <button
+              onClick={handleShareTripPlan}
+              className="w-full mt-1 py-2.5 px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-bold text-xs flex items-center justify-center gap-1.5 active:scale-[0.99] transition-transform"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>Bu Av Planını Arkadaşına Gönder (WhatsApp)</span>
+            </button>
+            {shareToast && (
+              <p className="text-[11px] text-center text-emerald-300">{shareToast}</p>
             )}
           </div>
         )}
@@ -413,7 +565,8 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
           </div>
         </div>
 
-        <div className="mp-card p-3">
+        {/* Live Animated Wave Card */}
+        <div className="mp-card p-3 overflow-hidden relative">
           <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
             <Waves className="w-3.5 h-3.5 text-blue-400" />
             <span>{hour.isFreshwater ? 'Yağış & Gökyüzü' : 'Dalga & Periyot'}</span>
@@ -427,8 +580,25 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
             </>
           ) : (
             <>
-              <div className="text-xl font-extrabold mt-1">
-                {hour.waveHeightM !== null ? `${hour.waveHeightM.toFixed(1)} m` : '--'}
+              <div className="flex items-center justify-between mt-1">
+                <span className="text-xl font-extrabold">
+                  {hour.waveHeightM !== null ? `${hour.waveHeightM.toFixed(1)} m` : '--'}
+                </span>
+                <div className="w-12 h-5 overflow-hidden relative">
+                  <svg
+                    viewBox="0 0 100 20"
+                    className="w-[200%] h-full wave-drift-1"
+                    preserveAspectRatio="none"
+                  >
+                    <path
+                      d={`M0 10 Q12.5 ${10 - waveAmp} 25 10 T50 10 T75 10 T100 10`}
+                      fill="none"
+                      stroke="#38bdf8"
+                      strokeWidth="2.5"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                </div>
               </div>
               <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
                 Periyot: {hour.wavePeriodS !== null ? `${hour.wavePeriodS} sn` : '--'}
@@ -496,7 +666,10 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
               return (
                 <button
                   key={item.species.id}
-                  onClick={() => onSelectSpeciesForAdvice(item.species.id)}
+                  onClick={() => {
+                    triggerHaptic('light');
+                    onSelectSpeciesForAdvice(item.species.id);
+                  }}
                   className="w-full mp-card-soft p-2.5 flex items-center justify-between text-left active:scale-[0.99] transition-transform"
                 >
                   <div className="min-w-0">
@@ -521,10 +694,13 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
         </div>
       )}
 
-      {/* Collapsible Technical Details (Factors + Solunar) to keep screen airy */}
+      {/* Collapsible Technical Details (Factors + Solunar) */}
       <div className="mp-card overflow-hidden">
         <button
-          onClick={() => setDetailsOpen((v) => !v)}
+          onClick={() => {
+            triggerHaptic('light');
+            setDetailsOpen((v) => !v);
+          }}
           className="w-full p-3.5 flex items-center justify-between text-left"
         >
           <div className="flex items-center gap-2">

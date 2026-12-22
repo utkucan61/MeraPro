@@ -157,3 +157,62 @@ export function buildDynamicRigAdvice(
     closedReason: legalStatus.note,
   };
 }
+
+/**
+ * Generates an instant, hour-specific Turkish tactical tip when the user taps
+ * any hour bar inside a species' 24-hour activity modal.
+ */
+export function buildHourlyFishTip(
+  species: SpeciesProfile,
+  hour: HourlyCondition,
+  hourScore: number,
+  depthM: number | null
+): {
+  headline: string;
+  tactic: string;
+  quickPick: string;
+} {
+  const defaultStyle =
+    species.styles.find((s) => s.style !== 'boat_jig')?.style ??
+    species.styles[0]?.style ??
+    'shore_bait';
+  const adv = buildDynamicRigAdvice(species, defaultStyle, hour, depthM);
+  const hhmm = hour.time.slice(11, 16);
+
+  const timeCue = hour.isTwilight
+    ? 'alacakaranlık geçişinde'
+    : hour.isGoldenHour
+    ? 'altın saatte (şafak/akşam suyu)'
+    : hour.sunAltitudeDeg < -6
+    ? 'gece suyunda'
+    : hour.cloudCoverPct >= 60
+    ? 'bulutlu gündüz saatinde'
+    : 'parlak gündüz ışığında';
+
+  const headline =
+    hourScore >= 76
+      ? `${hhmm} — ${species.nameTr} için en verimli pencere (%${hourScore})`
+      : hourScore >= 58
+      ? `${hhmm} — ${species.nameTr} avına uygun saat (%${hourScore})`
+      : `${hhmm} — ${species.nameTr} daha çekingen (%${hourScore})`;
+
+  const pressureCue =
+    hour.pressureDelta3h <= -0.6
+      ? 'Barometrik basınç düşüyor, yemlenmeye istekli.'
+      : hour.pressureDelta3h >= 1.2
+      ? 'Basınç yükseliyor; daha yavaş ve dibe yakın sunum yap.'
+      : 'Basınç dengeli.';
+
+  const windCue = `${hour.windRoseTr} ${Math.round(hour.windSpeedKmh)} km/s (${hour.coastalWind.label.toLowerCase()}).`;
+
+  const tactic = `Saat ${hhmm}'de ${timeCue} su ${hour.waterTempC}°C. ${windCue} ${pressureCue} ${adv.spec.tip}`;
+
+  const topColor =
+    adv.recommendedLureColors[0] && !adv.recommendedLureColors[0].includes('Doğal Yem')
+      ? ` • Renk: ${adv.recommendedLureColors[0]}`
+      : '';
+  const topBait = adv.naturalBaits[0]?.name ?? adv.spec.rigType;
+  const quickPick = `${adv.recommendedWeightText}${topColor} • Yem: ${topBait}`;
+
+  return { headline, tactic, quickPick };
+}

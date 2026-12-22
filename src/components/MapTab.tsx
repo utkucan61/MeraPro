@@ -3,6 +3,7 @@ import maplibregl from 'maplibre-gl';
 import {
   BookmarkPlus,
   Compass,
+  ExternalLink,
   Layers,
   Loader2,
   MapPin,
@@ -11,9 +12,11 @@ import {
 } from 'lucide-react';
 import { fetchPointDepthM, reverseGeocodeTurkish } from '../engine/api.ts';
 import { BASIN_LABELS, detectBasin } from '../engine/basin.ts';
+import { triggerHaptic } from '../utils/haptics.ts';
 import type { Spot } from '../types/index.ts';
 
 interface MapTabProps {
+  visible: boolean;
   activeSpot: Spot;
   favorites: Spot[];
   onSelectSpot: (spot: Spot) => void;
@@ -47,6 +50,7 @@ const TILE_URLS = {
 } as const;
 
 export const MapTab: React.FC<MapTabProps> = ({
+  visible,
   activeSpot,
   favorites,
   onSelectSpot,
@@ -262,6 +266,15 @@ export const MapTab: React.FC<MapTabProps> = ({
       favMarkersRef.current = [];
     };
   }, []);
+
+  // Resize cleanly when returning to the cached MapTab without re-downloading tiles
+  useEffect(() => {
+    if (visible && mapRef.current) {
+      requestAnimationFrame(() => {
+        mapRef.current?.resize();
+      });
+    }
+  }, [visible]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -500,19 +513,36 @@ export const MapTab: React.FC<MapTabProps> = ({
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-1.5">
               <button
-                onClick={handleUseTappedPoint}
-                className="py-2 px-3 rounded-xl mp-accent-btn text-xs flex items-center justify-center gap-1.5"
+                onClick={() => {
+                  triggerHaptic('medium');
+                  handleUseTappedPoint();
+                }}
+                className="py-2 px-2 rounded-xl mp-accent-btn text-[11px] flex items-center justify-center gap-1"
               >
-                <Compass className="w-3.5 h-3.5" /> Tahmini Aç
+                <Compass className="w-3.5 h-3.5 shrink-0" /> Tahmin
               </button>
               <button
-                onClick={() => setShowSaveInput(true)}
-                className="py-2 px-3 rounded-xl bg-slate-800 border border-slate-600 text-slate-100 font-semibold text-xs flex items-center justify-center gap-1.5"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setShowSaveInput(true);
+                }}
+                className="py-2 px-2 rounded-xl bg-slate-800 border border-slate-600 text-slate-100 font-semibold text-[11px] flex items-center justify-center gap-1"
               >
-                <BookmarkPlus className="w-3.5 h-3.5 text-emerald-400" /> Mera Kaydet
+                <BookmarkPlus className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> Kaydet
               </button>
+              <a
+                href={`https://www.google.com/maps/dir/?api=1&destination=${tapped.lat.toFixed(
+                  5
+                )},${tapped.lon.toFixed(5)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => triggerHaptic('light')}
+                className="py-2 px-2 rounded-xl bg-slate-800 border border-slate-600 text-amber-300 font-semibold text-[11px] flex items-center justify-center gap-1"
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" /> Yol Tarifi
+              </a>
             </div>
           )}
         </div>
