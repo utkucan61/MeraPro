@@ -163,3 +163,37 @@ export const TURKISH_DISTRICTS: TurkishDistrict[] = [
 export function getProvinces(): string[] {
   return Array.from(new Set(TURKISH_DISTRICTS.map((d) => d.province)));
 }
+
+/** Spherical Haversine distance in kilometers */
+function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+/**
+ * 100% offline fallback: finds the nearest Turkish district in our catalog
+ * so GPS NEVER falls back to ugly raw coordinate numbers.
+ */
+export function findNearestTurkishDistrict(
+  lat: number,
+  lon: number
+): { district: TurkishDistrict; distanceKm: number } {
+  let best = TURKISH_DISTRICTS[0];
+  let bestDist = Infinity;
+  for (const d of TURKISH_DISTRICTS) {
+    const dist = haversineKm(lat, lon, d.lat, d.lon);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = d;
+    }
+  }
+  return { district: best, distanceKm: Number(bestDist.toFixed(1)) };
+}

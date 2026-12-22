@@ -3,7 +3,7 @@ import path from 'node:path';
 
 /**
  * Configures the freshly generated Capacitor Android project inside GitHub Actions:
- * 1. Injects GPS location permissions into AndroidManifest.xml
+ * 1. Injects GPS + ACCESS_NETWORK_STATE permissions & networkSecurityConfig (system + user CA trust for AdGuard/VPN)
  * 2. Sets strictly increasing versionCode + clean versionName
  * 3. Configures release signingConfigs using environment variables
  * 4. Sets dark ocean launcher background color
@@ -13,10 +13,28 @@ const root = process.cwd();
 const manifestPath = path.join(root, 'android', 'app', 'src', 'main', 'AndroidManifest.xml');
 const buildGradlePath = path.join(root, 'android', 'app', 'build.gradle');
 const colorsPath = path.join(root, 'android', 'app', 'src', 'main', 'res', 'values', 'ic_launcher_background.xml');
+const xmlDir = path.join(root, 'android', 'app', 'src', 'main', 'res', 'xml');
+const netSecPath = path.join(xmlDir, 'network_security_config.xml');
 
-// 1. AndroidManifest.xml permissions
+// 1. Write network_security_config.xml trusting system + user CAs (fixes HTTPS filtering / AdGuard / VPN on Android)
+fs.mkdirSync(xmlDir, { recursive: true });
+const netSecXml = `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
+`;
+fs.writeFileSync(netSecPath, netSecXml, 'utf8');
+console.log('[configure-android] Wrote network_security_config.xml (system + user CA trust).');
+
+// 2. AndroidManifest.xml permissions + networkSecurityConfig attribute
 let manifest = fs.readFileSync(manifestPath, 'utf8');
 const permsToAdd = [
+  '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
   '<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />',
   '<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />',
   '<uses-feature android:name="android.hardware.location.gps" android:required="false" />',
@@ -30,10 +48,18 @@ for (const perm of permsToAdd) {
     );
   }
 }
-fs.writeFileSync(manifestPath, manifest, 'utf8');
-console.log('[configure-android] Updated AndroidManifest.xml permissions.');
 
-// 2. build.gradle versionCode, versionName, and release signingConfigs
+if (!manifest.includes('android:networkSecurityConfig')) {
+  manifest = manifest.replace(
+    '<application',
+    '<application\n        android:networkSecurityConfig="@xml/network_security_config"'
+  );
+}
+
+fs.writeFileSync(manifestPath, manifest, 'utf8');
+console.log('[configure-android] Updated AndroidManifest.xml permissions & networkSecurityConfig.');
+
+// 3. build.gradle versionCode, versionName, and release signingConfigs
 const runNum = Number(process.env.GITHUB_RUN_NUMBER || '1');
 const versionCode = Math.max(1, runNum);
 const versionName = `1.0.${versionCode}`;
@@ -72,7 +98,7 @@ if (!gradle.includes('signingConfig signingConfigs.release')) {
 fs.writeFileSync(buildGradlePath, gradle, 'utf8');
 console.log(`[configure-android] Configured build.gradle (v${versionName}, code ${versionCode}, release signing).`);
 
-// 3. Adaptive icon background color matching MeraPro dark ocean theme
+// 4. Adaptive icon background color matching MeraPro dark ocean theme
 if (fs.existsSync(colorsPath)) {
   const bgXml = `<?xml version="1.0" encoding="utf-8"?>
 <resources>

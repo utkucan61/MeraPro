@@ -21,7 +21,11 @@ import { LocationModal } from './components/LocationModal.tsx';
 import { LogTab } from './components/LogTab.tsx';
 import { MapTab } from './components/MapTab.tsx';
 import { SpeciesTab } from './components/SpeciesTab.tsx';
-import { loadForecastForSpot, reverseGeocodeTurkish } from './engine/api.ts';
+import {
+  loadForecastForSpot,
+  reverseGeocodeTurkish,
+  runNetworkDiagnostics,
+} from './engine/api.ts';
 import { BASIN_LABELS } from './engine/basin.ts';
 import { rankSpeciesForDay } from './engine/scoring.ts';
 import {
@@ -65,6 +69,8 @@ export default function App() {
   const [loading, setLoading] = useState<boolean>(true);
   const [gpsInitStatus, setGpsInitStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [diagLines, setDiagLines] = useState<string[] | null>(null);
+  const [diagRunning, setDiagRunning] = useState(false);
 
   const [selectedDayIdx, setSelectedDayIdx] = useState<number>(0);
   const [selectedHourIdx, setSelectedHourIdx] = useState<number>(0);
@@ -164,10 +170,24 @@ export default function App() {
     };
   }, [themeMenuOpen, locationModalOpen, tab]);
 
+  // Also normalize old coordinate-only saved spot name ("Konum (41.xxx, 39.xxx)") into clean District name
+  useEffect(() => {
+    if (/^Konum\s*\(/.test(activeSpot.name)) {
+      reverseGeocodeTurkish(activeSpot.lat, activeSpot.lon).then((geo) => {
+        setActiveSpot((prev) =>
+          /^Konum\s*\(/.test(prev.name)
+            ? { ...prev, name: geo.name, regionLabel: geo.regionLabel }
+            : prev
+        );
+      });
+    }
+  }, [activeSpot.lat, activeSpot.lon, activeSpot.name]);
+
   // Network-First live loader
   const fetchSpotData = useCallback(async (spot: Spot) => {
     setLoading(true);
     setError(null);
+    setDiagLines(null);
     try {
       const res = await loadForecastForSpot(spot);
       setBundle(res);
@@ -176,7 +196,7 @@ export default function App() {
     } catch (err) {
       setError(
         err instanceof Error
-          ? `Canlı veri alınamadı (${err.message}). Bağlantını kontrol edip tekrar dene.`
+          ? `Canlı veri alınamadı (${err.message}).`
           : 'Canlı veri alınamadı.'
       );
     } finally {
@@ -353,15 +373,38 @@ export default function App() {
 
       {/* Main Content with Smooth Animated Tab Entrance */}
       <main className="flex-1 w-full max-w-xl mx-auto px-3.5 pt-3.5 pb-20">
-        {error && !bundle && (
-          <div className="mp-card p-5 text-center space-y-3 mt-4">
-            <p className="text-sm text-rose-300">{error}</p>
-            <button
-              onClick={() => fetchSpotData(activeSpot)}
-              className="px-4 py-2 rounded-xl mp-accent-btn text-xs"
-            >
-              Tekrar Dene
-            </button>
+        {error && (
+          <div className="mp-card p-4 text-center space-y-2.5 mb-3 border-rose-500/35">
+            <p className="text-xs text-rose-300 break-words">{error}</p>
+            <div className="flex items-center justify-center gap-2">
+              <button
+                onClick={() => fetchSpotData(activeSpot)}
+                className="px-4 py-2 rounded-xl mp-accent-btn text-xs"
+              >
+                Tekrar Dene
+              </button>
+              <button
+                onClick={async () => {
+                  setDiagRunning(true);
+                  const res = await runNetworkDiagnostics();
+                  setDiagLines(res);
+                  setDiagRunning(false);
+                }}
+                disabled={diagRunning}
+                className="px-3.5 py-2 rounded-xl mp-card-soft text-xs font-semibold text-[var(--text-primary)]"
+              >
+                {diagRunning ? 'Test Ediliyor...' : 'Bağlantıyı Tanıla'}
+              </button>
+            </div>
+            {diagLines && (
+              <div className="text-left text-[11px] font-mono bg-black/30 rounded-xl p-2.5 space-y-1 text-slate-200">
+                {diagLines.map((line, i) => (
+                  <div key={i} className="break-all">
+                    {line}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
