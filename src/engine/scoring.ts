@@ -1,7 +1,9 @@
 import { SPECIES_DATABASE, isSpeciesClosedOnDate } from '../data/species.ts';
 import type {
+  ActiveTimeWindow,
   BasinId,
   CatchEntry,
+  DayGroup,
   HourlyCondition,
   MarineHour,
   ScoreFactor,
@@ -10,9 +12,10 @@ import type {
   SpeciesProfile,
   WeatherHour,
 } from '../types/index.ts';
-import { getTurkishWindRose } from './basin.ts';
+import { getCoastalWindEffect, getTurkishWindRose } from './basin.ts';
 import {
   computeSolunarDay,
+  getContinuousSolunarForce,
   getMoonPhaseInfo,
   getSolunarWindowAt,
   getSunAltitudeDeg,
@@ -22,60 +25,159 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
-/** Soft-compresses extreme highs so scores differentiate smoothly across 75..96 instead of saturating flat at 98 */
-function compressScore(raw: number, maxAllowed = 96): number {
-  const softened = raw > 74 ? 74 + (raw - 74) * 0.58 : raw;
-  return clamp(Math.round(softened), 8, maxAllowed);
+/** Asymmetric Gaussian membership function in [0, 1] */
+function asymGaussian(x: number, mu: number, sigmaLeft: number, sigmaRight: number): number {
+  const sigma = x < mu ? sigmaLeft : sigmaRight;
+  const d = (x - mu) / Math.max(0.01, sigma);
+  return Math.exp(-0.5 * d * d);
+}
+
+/** Smooth plateau Gaussian for biological optimal band [optLow, optHigh] */
+function bandGaussian(
+  val: number,
+  range: [number, number, number, number]
+): number {
+  const [minActive, optLow, optHigh, maxActive] = range;
+  if (val >= optLow && val <= optHigh) return 1.0;
+  if (val < optLow) {
+    const sigma = Math.max(1.5, (optLow - minActive) * 0.72);
+    const d = (optLow - val) / sigma;
+    return clamp(Math.exp(-0.5 * d * d), 0.04, 1.0);
+  }
+  const sigma = Math.max(1.5, (maxActive - optHigh) * 0.72);
+  const d = (val - optHigh) / sigma;
+  return clamp(Math.exp(-0.5 * d * d), 0.04, 1.0);
 }
 
 /**
- * Estimates freshwater surface temperature (°C) from rolling 72h air temp
- * with thermal inertia so winter lakes stay physically plausible (never below 3.5°C).
+ * Estimates freshwater surface temperature (°C) from rolling 48–72h air temp
+ * anchored by seasonal Turkish lake thermal inertia.
  */
 export function estimateFreshwaterTempC(
   weatherHours: WeatherHour[],
   idx: number
 ): number {
-  const start = Math.max(0, idx - 72);
+  const start = Math.max(0, idx - 48);
   let sum = 0;
   let count = 0;
   for (let i = start; i <= idx; i++) {
     sum += weatherHours[i].airTempC;
     count++;
   }
-  const avg72 = count > 0 ? sum / count : weatherHours[idx].airTempC;
+  const avg = count > 0 ? sum / count : weatherHours[idx].airTempC;
   const cur = weatherHours[idx].airTempC;
   const month = new Date(weatherHours[idx].timestamp).getMonth();
-  // Seasonal deep lake thermal anchor for Turkey (~6°C winter -> ~24°C late summer)
   const seasonalAnchor = [6.5, 6.5, 8.5, 12, 16.5, 20.5, 23.5, 24.5, 21.5, 17, 12.5, 8.5][month];
-  const raw = avg72 * 0.52 + seasonalAnchor * 0.38 + cur * 0.1;
+  const raw = avg * 0.5 + seasonalAnchor * 0.38 + cur * 0.12;
   return Number(clamp(raw, 3.5, 29.5).toFixed(1));
 }
 
-function classifyPressureTrend(delta3h: number, delta6h: number, pressure: number): {
+/**
+ * Continuous Gaussian barometric favorability f_press in [0, 1].
+ * Optimal zone: gentle pre-frontal drop (-0.8 to -1.5 hPa / 3h) or stable high (~1015–1021 hPa).
+ * Post-frontal rapid rise (> +1.5 hPa / 3h) decays steeply (lockjaw effect).
+ */
+function continuousPressureIndex(
+  delta3h: number,
+  delta6h: number,
+  pressureHpa: number
+): {
+  index: number; // 0..1
   label: string;
-  baseDelta: number;
   impact: 'positive' | 'neutral' | 'negative';
 } {
-  if (delta3h <= -2.4 || delta6h <= -4.5) {
-    return { label: 'Hızla Düşüyor (Cephe Öncesi)', baseDelta: 14, impact: 'positive' };
+  // Combine 3h rate and 6h normalized rate for smooth stability
+  const effRate = delta3h * 0.65 + (delta6h / 2) * 0.35;
+  // Peak at -1.0 hPa/3h; generous left wing for pre-storm drop, steeper right wing for post-front spike
+  const trendScore = asymGaussian(effRate, -1.0, 2.6, 1.75);
+  const absScore = asymGaussian(pressureHpa, 1016, 14, 11);
+  const index = clamp(trendScore * 0.78 + absScore * 0.22, 0.08, 1.0);
+
+  let label = 'Stabil';
+  let impact: 'positive' | 'neutral' | 'negative' = 'neutral';
+  if (delta3h <= -2.2 || delta6h <= -4.2) {
+    label = 'Hızla Düşüyor (Cephe Öncesi)';
+    impact = 'positive';
+  } else if (delta3h <= -0.5) {
+    label = 'Yavaş Düşüyor (İdeal)';
+    impact = 'positive';
+  } else if (delta3h >= 2.0 || delta6h >= 3.8) {
+    label = 'Hızla Yükseliyor (Cephe Sonrası)';
+    impact = 'negative';
+  } else if (delta3h >= 0.7) {
+    label = 'Yükseliyor';
+    impact = 'negative';
+  } else if (pressureHpa >= 1012 && pressureHpa <= 1024) {
+    label = 'Stabil Yüksek';
+    impact = 'positive';
+  } else {
+    label = 'Stabil Alçak';
+    impact = 'neutral';
   }
-  if (delta3h <= -0.6) {
-    return { label: 'Yavaş Düşüyor (İdeal)', baseDelta: 15, impact: 'positive' };
+
+  return { index, label, impact };
+}
+
+/**
+ * Continuous Solar Altitude × Cloud Cover light favorability f_light in [0, 1].
+ * Eliminates sudden step-function cliffs (e.g. 54% vs 56% clouds) and models
+ * dawn/dusk twilight peak + overcast midday mitigation smoothly.
+ */
+function continuousLightIndex(
+  sunAltDeg: number,
+  cloudPct: number,
+  moonIllum: number
+): {
+  index: number; // 0..1
+  label: string;
+  detail: string;
+  impact: 'positive' | 'neutral' | 'negative';
+} {
+  const c = clamp(cloudPct / 100, 0, 1);
+
+  // Peak crepuscular bell centered at +2° solar elevation (golden hour / twilight)
+  const goldenBell = asymGaussian(sunAltDeg, 2.0, 9.0, 11.5);
+
+  // Daytime glare vs overcast mitigation (smooth S-curve with cloud cover!)
+  const middayHarshness = sunAltDeg > 5 ? clamp((sunAltDeg - 5) / 45, 0, 1) : 0;
+  // Optimal cloud cover during bright day is ~0.78 (Gaussian centered at 0.78)
+  const cloudRelief = asymGaussian(c, 0.78, 0.52, 0.45);
+  const daylightBase = 0.34 + 0.44 * cloudRelief - 0.22 * middayHarshness * (1 - c);
+
+  // Night baseline smoothly modulated by moon illumination and closeness to twilight
+  const nightBase = sunAltDeg < -6 ? 0.56 + 0.14 * (moonIllum / 100) + 0.1 * Math.exp(-Math.abs(sunAltDeg + 6) / 18) : 0;
+
+  let index: number;
+  if (sunAltDeg < -6) {
+    index = Math.max(nightBase, goldenBell);
+  } else {
+    index = Math.max(daylightBase, 0.38 + 0.62 * goldenBell);
   }
-  if (delta3h >= 2.2 || delta6h >= 4.0) {
-    return { label: 'Hızla Yükseliyor (Cephe Sonrası)', baseDelta: -16, impact: 'negative' };
+  index = clamp(index, 0.15, 1.0);
+
+  let label = 'Gündüz';
+  let detail = `Bulut %${Math.round(cloudPct)}`;
+  let impact: 'positive' | 'neutral' | 'negative' = 'neutral';
+
+  if (sunAltDeg >= -6 && sunAltDeg <= 10) {
+    label = sunAltDeg <= 1 ? 'Alacakaranlık' : 'Altın Saat';
+    detail = sunAltDeg <= 1 ? 'Şafak / Akşam geçişi (Yüksek aktivite)' : 'Gün doğumu / batımı suyu';
+    impact = 'positive';
+  } else if (sunAltDeg < -6) {
+    label = 'Gece Suyu';
+    detail = `Ay aydınlığı %${moonIllum}`;
+    impact = index >= 0.62 ? 'positive' : 'neutral';
+  } else if (cloudPct >= 55) {
+    label = `Bulutlu (%${Math.round(cloudPct)})`;
+    detail = 'Güneş parlaması kırılıyor';
+    impact = 'positive';
+  } else {
+    label = 'Açık Gündüz';
+    detail = sunAltDeg > 28 ? 'Parlak güneşli öğle saatleri' : 'Açık gökyüzü';
+    impact = index < 0.48 ? 'negative' : 'neutral';
   }
-  if (delta3h >= 0.8) {
-    return { label: 'Yükseliyor', baseDelta: -7, impact: 'negative' };
-  }
-  if (pressure >= 1012 && pressure <= 1024) {
-    return { label: 'Stabil Yüksek (Çok İyi)', baseDelta: 10, impact: 'positive' };
-  }
-  if (pressure > 1026) {
-    return { label: 'Çok Yüksek Basınç', baseDelta: -4, impact: 'neutral' };
-  }
-  return { label: 'Stabil Alçak', baseDelta: 6, impact: 'positive' };
+
+  return { index, label, detail, impact };
 }
 
 function classifySeaLevelTrend(delta3h: number | null): string {
@@ -86,62 +188,83 @@ function classifySeaLevelTrend(delta3h: number | null): string {
 }
 
 export function getRatingLabel(score: number): string {
-  if (score >= 82) return 'Mükemmel';
-  if (score >= 68) return 'Çok İyi';
-  if (score >= 54) return 'İyi';
-  if (score >= 40) return 'Orta';
-  return 'Zorlu / Zayıf';
+  if (score >= 80) return 'Mükemmel';
+  if (score >= 66) return 'Çok İyi';
+  if (score >= 52) return 'İyi';
+  if (score >= 38) return 'Orta';
+  return 'Zorlu';
+}
+
+function formatDayTabLabels(dateStr: string, todayStr: string): { shortLabel: string; fullLabel: string } {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d, 12, 0);
+  const [ty, tm, td] = todayStr.split('-').map(Number);
+  const todayDt = new Date(ty, tm - 1, td, 12, 0);
+  const diffDays = Math.round((dt.getTime() - todayDt.getTime()) / 86400000);
+
+  const daysShort = ['Paz', 'Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt'];
+  const daysFull = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi'];
+  const months = ['Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz', 'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara'];
+
+  const fullLabel = `${d} ${months[m - 1]} ${daysFull[dt.getDay()]}`;
+  if (diffDays === 0) return { shortLabel: 'Bugün', fullLabel };
+  if (diffDays === 1) return { shortLabel: 'Yarın', fullLabel };
+  return { shortLabel: `${daysShort[dt.getDay()]} ${d}`, fullLabel };
 }
 
 /**
- * Builds hourly combined environmental + astronomical + overall activity scores
- * starting from the current local hour through +96 hours (4 full days).
+ * Builds continuous Gaussian hourly scores + clean 4-day DayGroup tabs.
  */
 export function buildHourlyConditions(
   lat: number,
   lon: number,
+  basin: BasinId,
   weatherHours: WeatherHour[],
   marineHours: MarineHour[],
   isFreshwater: boolean,
   nowMs: number = Date.now()
 ): {
   hours: HourlyCondition[];
-  solunarToday: SolunarDay;
-  solunarTomorrow: SolunarDay;
+  days: DayGroup[];
+  solunarByDate: Record<string, SolunarDay>;
 } {
   const marineMap = new Map<string, MarineHour>();
   for (const m of marineHours) {
     marineMap.set(m.time, m);
   }
 
-  // Compute Solunar days covering yesterday through +5 days
   const todayDate = new Date(nowMs);
   const solunarDays: SolunarDay[] = [];
-  for (let offset = -1; offset <= 5; offset++) {
+  const solunarByDate: Record<string, SolunarDay> = {};
+  for (let offset = -1; offset <= 4; offset++) {
     const d = new Date(
       todayDate.getFullYear(),
       todayDate.getMonth(),
       todayDate.getDate() + offset
     );
-    solunarDays.push(computeSolunarDay(d, lat, lon));
+    const sol = computeSolunarDay(d, lat, lon);
+    solunarDays.push(sol);
+    solunarByDate[sol.dateStr] = sol;
   }
-  const solunarToday = solunarDays[1];
-  const solunarTomorrow = solunarDays[2];
 
-  // Start from current hour floor
+  const todayStr = solunarDays[1].dateStr;
   const nowHourFloor = nowMs - (nowMs % 3600000);
   const result: HourlyCondition[] = [];
 
   for (let i = 0; i < weatherHours.length; i++) {
     const w = weatherHours[i];
+    // Include from start of today (00:00) or current hour? Keep full today from current hour onward,
+    // plus full 00:00..23:00 for tomorrow and next 2 days (up to 4 calendar days)
     if (w.timestamp < nowHourFloor) continue;
-    if (result.length >= 96) break;
+
+    const dateStr = w.time.slice(0, 10);
+    if (!solunarByDate[dateStr]) continue;
 
     const prev3 = weatherHours[Math.max(0, i - 3)];
     const prev6 = weatherHours[Math.max(0, i - 6)];
     const delta3h = Number((w.pressureHpa - prev3.pressureHpa).toFixed(2));
     const delta6h = Number((w.pressureHpa - prev6.pressureHpa).toFixed(2));
-    const pInfo = classifyPressureTrend(delta3h, delta6h, w.pressureHpa);
+    const pInfo = continuousPressureIndex(delta3h, delta6h, w.pressureHpa);
 
     const m = marineMap.get(w.time);
     const mPrev3 = marineMap.get(prev3.time);
@@ -176,183 +299,134 @@ export function buildHourlyConditions(
     const isGoldenHour = sunAlt >= -4 && sunAlt <= 10;
     const solunarWindow = getSolunarWindowAt(w.timestamp, solunarDays);
     const moonInfo = getMoonPhaseInfo(dateObj);
+    const solunarForce = getContinuousSolunarForce(w.timestamp, solunarDays, moonInfo.phaseFraction);
+
     const windRose = getTurkishWindRose(w.windDirDeg);
+    const coastalWind = getCoastalWindEffect(w.windDirDeg, w.windSpeedKmh, basin);
+    const lInfo = continuousLightIndex(sunAlt, w.cloudCoverPct, moonInfo.illumination);
 
-    // ---- Composite General Activity Score (0..100) ----
-    // Baseline 52, adjusted transparently by each scientific factor
-    let score = 52;
-    const factors: ScoreFactor[] = [];
-    const safetyWarnings: string[] = [];
+    // ---- Continuous Gaussian Multi-Factor Aggregation ----
+    // 1. Pressure (weight 0.28)
+    const fPress = pInfo.index;
 
-    // 1. Pressure Trend (~25% influence)
-    score += pInfo.baseDelta;
-    factors.push({
-      label: `Basınç ${Math.round(w.pressureHpa)} hPa`,
-      detail: `${pInfo.label} (3s: ${delta3h >= 0 ? '+' : ''}${delta3h})`,
-      impact: pInfo.impact,
-      points: pInfo.baseDelta,
-    });
+    // 2. Water Temperature & 24h Stability (weight 0.21)
+    const tempOpt = bandGaussian(waterTempC, [7, 13, 22, 28]);
+    const tempShock = Math.exp(-(waterTempDelta24h * waterTempDelta24h) / 6.5);
+    const fTemp = clamp(tempOpt * (0.72 + 0.28 * tempShock), 0.1, 1.0);
 
-    // 2. Light / Golden Hour / Cloud Cover (~18% influence)
-    let lightPts = 0;
-    let lightDetail = 'Gündüz';
-    if (isTwilight || isGoldenHour) {
-      lightPts = 13;
-      lightDetail = sunAlt <= 1 ? 'Alacakaranlık (Altın Pencere)' : 'Gün Doğumu / Batımı Suyu';
-    } else if (!isDaylight) {
-      lightPts = 4;
-      lightDetail = 'Gece avı';
-    } else if (w.cloudCoverPct >= 55) {
-      lightPts = 5;
-      lightDetail = `Bulutlu gündüz (%${Math.round(w.cloudCoverPct)})`;
-    } else {
-      lightPts = -4;
-      lightDetail = 'Parlak güneşli öğle saatleri';
-    }
-    score += lightPts;
-    factors.push({
-      label: isGoldenHour ? 'Altın Saat' : isDaylight ? 'Işık / Bulut' : 'Gece',
-      detail: lightDetail,
-      impact: lightPts > 0 ? 'positive' : lightPts < 0 ? 'negative' : 'neutral',
-      points: lightPts,
-    });
+    // 3. Light / Solar Elevation × Cloud Cover (weight 0.21)
+    const fLight = lInfo.index;
 
-    // 3. Wind, Wave & Safety (~18% influence)
-    let windPts = 0;
-    if (w.windSpeedKmh >= 42 || w.windGustKmh >= 60) {
-      windPts = -20;
-      safetyWarnings.push(`Şiddetli ${windRose.name} (${Math.round(w.windSpeedKmh)} km/s, hamle ${Math.round(w.windGustKmh)} km/s) — kıyı/tekne riski!`);
-    } else if (w.windSpeedKmh >= 30) {
-      windPts = -8;
-      safetyWarnings.push(`Kuvvetli ${windRose.name} (${Math.round(w.windSpeedKmh)} km/s) — ağır kurşun/takım gerekir.`);
-    } else if (w.windSpeedKmh >= 8 && w.windSpeedKmh <= 22) {
-      windPts = 8;
-    } else {
-      windPts = 3;
-    }
+    // 4. Wind, Wave & Current (weight 0.20)
+    const windCurve = asymGaussian(w.windSpeedKmh, 13.5, 11.5, 14.5);
+    let waveCurve = 0.82;
     if (waveHeightM !== null) {
-      if (waveHeightM >= 1.8) {
-        windPts -= 12;
-        safetyWarnings.push(`Yüksek dalga (${waveHeightM.toFixed(1)} m) — tekne ve kayalık kıyılar tehlikeli!`);
-      } else if (waveHeightM >= 0.3 && waveHeightM <= 1.0) {
-        windPts += 4;
-      }
+      waveCurve = asymGaussian(waveHeightM, 0.55, 0.55, 0.72);
     }
-    score += windPts;
-    factors.push({
-      label: `${windRose.name} ${Math.round(w.windSpeedKmh)} km/s`,
-      detail:
-        waveHeightM !== null
-          ? `Dalga ${waveHeightM.toFixed(1)} m`
-          : w.windSpeedKmh <= 22
-          ? 'Atış ve su çırpıntısı uygun'
-          : 'Sert rüzgâr',
-      impact: windPts >= 4 ? 'positive' : windPts <= -6 ? 'negative' : 'neutral',
-      points: windPts,
-    });
-
-    // 4. Water Temp Stability & Current/Sea Level (~18% influence)
-    let waterPts = 0;
-    if (Math.abs(waterTempDelta24h) >= 2.0) {
-      waterPts -= 9;
-      factors.push({
-        label: `Su ${waterTempC}°C`,
-        detail: `24s ani değişim (${waterTempDelta24h > 0 ? '+' : ''}${waterTempDelta24h}°C) şok etkisi`,
-        impact: 'negative',
-        points: -9,
-      });
-    } else if (waterTempC >= 13 && waterTempC <= 23) {
-      waterPts += 7;
-      factors.push({
-        label: `Su ${waterTempC}°C${hasRealSst ? '' : ' (Tahm.)'}`,
-        detail: 'Balık metabolizması için verimli sıcaklık bandı',
-        impact: 'positive',
-        points: 7,
-      });
-    } else if (waterTempC < 9 || waterTempC > 27.5) {
-      waterPts -= 6;
-      factors.push({
-        label: `Su ${waterTempC}°C${hasRealSst ? '' : ' (Tahm.)'}`,
-        detail: waterTempC < 9 ? 'Soğuk su (metabolizma yavaş)' : 'Çok sıcak yüzey suyu',
-        impact: 'negative',
-        points: -6,
-      });
-    } else {
-      waterPts += 2;
-      factors.push({
-        label: `Su ${waterTempC}°C${hasRealSst ? '' : ' (Tahm.)'}`,
-        detail: 'Kabul edilebilir sıcaklık',
-        impact: 'neutral',
-        points: 2,
-      });
-    }
-
+    let currentBoost = 0.55;
     if (currentSpeedMs !== null) {
-      if (currentSpeedMs >= 0.15 && currentSpeedMs <= 0.85) {
-        waterPts += 6;
-        factors.push({
-          label: `Akıntı ${currentSpeedMs.toFixed(2)} m/s`,
-          detail: 'Aktif akıntı yem balığını hareketlendiriyor',
-          impact: 'positive',
-          points: 6,
-        });
-      } else if (currentSpeedMs > 0.85) {
-        waterPts += 3;
-        factors.push({
-          label: `Sert Akıntı ${currentSpeedMs.toFixed(2)} m/s`,
-          detail: 'Avcı balık aktif ama ağır kurşun şart',
-          impact: 'neutral',
-          points: 3,
-        });
-      }
+      currentBoost = asymGaussian(currentSpeedMs, 0.4, 0.35, 0.65);
     }
-    if (seaLevelDelta3h !== null && Math.abs(seaLevelDelta3h) >= 0.04) {
-      waterPts += 4;
-    }
-    score += waterPts;
+    const seaLevelBonus =
+      seaLevelDelta3h !== null ? clamp(Math.abs(seaLevelDelta3h) / 0.1, 0, 1) * 0.12 : 0;
+    const fWindMarine = clamp(
+      windCurve * 0.5 + waveCurve * 0.32 + currentBoost * 0.18 + seaLevelBonus,
+      0.06,
+      1.0
+    );
 
-    // 5. Solunar + Syzygy Overlap (~12% influence — realistic scientific cap)
-    let solPts = 0;
-    if (solunarWindow === 'major') {
-      solPts = isGoldenHour || isTwilight ? 11 : 7;
-    } else if (solunarWindow === 'minor') {
-      solPts = 4;
+    // 5. Continuous Solunar Force (weight 0.10) + Golden Hour synergy
+    const synergyBonus =
+      solunarForce > 0.6 && (isGoldenHour || isTwilight) ? 0.06 : 0;
+
+    // Weighted Convex Sum -> Smooth [15..95] Scale
+    let combined =
+      0.28 * fPress +
+      0.21 * fTemp +
+      0.21 * fLight +
+      0.20 * fWindMarine +
+      0.10 * solunarForce +
+      synergyBonus;
+
+    // Rain continuous modifier: light drizzle (+0.03), heavy downpour penalty
+    if (w.precipMm > 0.15 && w.precipMm <= 1.8) {
+      combined += 0.03;
+    } else if (w.precipMm > 2.5) {
+      combined -= clamp((w.precipMm - 2.5) * 0.035, 0, 0.2);
     }
-    // Mild boost near New Moon / Full Moon
-    if (moonInfo.illumination >= 88 || moonInfo.illumination <= 12) {
-      solPts += 3;
+
+    // Severe safety warnings & storm cap
+    const safetyWarnings: string[] = [];
+    if (w.windSpeedKmh >= 40 || w.windGustKmh >= 58) {
+      safetyWarnings.push(
+        `Şiddetli ${windRose.name} (${Math.round(w.windSpeedKmh)} km/s, hamle ${Math.round(w.windGustKmh)} km/s) — kıyı atışı ve kayalıklar riskli!`
+      );
+      combined *= 0.62;
+    } else if (w.windSpeedKmh >= 29) {
+      safetyWarnings.push(
+        `Kuvvetli ${windRose.name} (${Math.round(w.windSpeedKmh)} km/s) — ${coastalWind.label.toLowerCase()}, ağır kurşun gerekir.`
+      );
     }
-    score += solPts;
-    if (solPts > 0) {
+    if (waveHeightM !== null && waveHeightM >= 1.7) {
+      safetyWarnings.push(
+        `Yüksek dalga (${waveHeightM.toFixed(1)} m) — kayalık kıyılar ve mendirek uçları tehlikeli!`
+      );
+      combined *= 0.68;
+    }
+    if (w.precipMm >= 4.0) {
+      safetyWarnings.push(`Kuvvetli yağış (${w.precipMm.toFixed(1)} mm/s).`);
+    }
+
+    const finalScore = clamp(Math.round(12 + combined * 84), 10, 95);
+
+    // Transparent Pro Factors
+    const factors: ScoreFactor[] = [
+      {
+        label: `Barometrik Basınç ${Math.round(w.pressureHpa)} hPa`,
+        detail: `${pInfo.label} (Δ3s: ${delta3h >= 0 ? '+' : ''}${delta3h})`,
+        impact: pInfo.impact,
+        points: Math.round((fPress - 0.5) * 28),
+      },
+      {
+        label: lInfo.label,
+        detail: lInfo.detail,
+        impact: lInfo.impact,
+        points: Math.round((fLight - 0.5) * 20),
+      },
+      {
+        label: `${windRose.name} ${Math.round(w.windSpeedKmh)} km/s`,
+        detail: `${coastalWind.label}${waveHeightM !== null ? ` • Dalga ${waveHeightM.toFixed(1)} m` : ''}`,
+        impact: fWindMarine >= 0.65 ? 'positive' : fWindMarine <= 0.35 ? 'negative' : 'neutral',
+        points: Math.round((fWindMarine - 0.5) * 20),
+      },
+      {
+        label: `Su ${waterTempC}°C${hasRealSst ? ' (SST)' : ' (Tahm.)'}`,
+        detail:
+          Math.abs(waterTempDelta24h) >= 2.0
+            ? `24s ani değişim (${waterTempDelta24h > 0 ? '+' : ''}${waterTempDelta24h}°C)`
+            : fTemp >= 0.78
+            ? 'Metabolizma için ideal aralık'
+            : 'Mevsimsel su sıcaklığı',
+        impact: fTemp >= 0.75 ? 'positive' : fTemp <= 0.45 ? 'negative' : 'neutral',
+        points: Math.round((fTemp - 0.5) * 20),
+      },
+    ];
+
+    if (solunarWindow !== 'none') {
       factors.push({
-        label:
-          solunarWindow === 'major'
-            ? 'Solunar Majör'
-            : solunarWindow === 'minor'
-            ? 'Solunar Minör'
-            : moonInfo.phaseName,
+        label: solunarWindow === 'major' ? 'Solunar Majör' : 'Solunar Minör',
         detail:
           solunarWindow === 'major' && (isGoldenHour || isTwilight)
-            ? 'Majör dönem + Altın saat çakışması!'
+            ? 'Majör + Altın Saat çakışması!'
             : `${moonInfo.phaseName} (%${moonInfo.illumination})`,
         impact: 'positive',
-        points: solPts,
+        points: Math.round(solunarForce * 10),
       });
     }
-
-    // 6. Heavy Rain penalty
-    if (w.precipMm >= 4.0) {
-      score -= 8;
-      safetyWarnings.push(`Kuvvetli yağış (${w.precipMm.toFixed(1)} mm/s) bekleniyor.`);
-    } else if (w.precipMm >= 0.3 && w.precipMm < 2.0) {
-      // Light drizzle actually helps break surface tension!
-      score += 3;
-    }
-
-    const finalScore = compressScore(score, 96);
 
     result.push({
       time: w.time,
+      dateStr,
       timestamp: w.timestamp,
       hourOfDay: dateObj.getHours(),
       airTempC: Number(w.airTempC.toFixed(1)),
@@ -364,6 +438,7 @@ export function buildHourlyConditions(
       windGustKmh: Number(w.windGustKmh.toFixed(1)),
       windDirDeg: Math.round(w.windDirDeg),
       windRoseTr: windRose.name,
+      coastalWind,
       cloudCoverPct: Math.round(w.cloudCoverPct),
       precipMm: Number(w.precipMm.toFixed(1)),
       isFreshwater,
@@ -383,6 +458,7 @@ export function buildHourlyConditions(
       isGoldenHour,
       isTwilight,
       solunarWindow,
+      solunarForce,
       moonIllumination: moonInfo.illumination,
       moonPhaseName: moonInfo.phaseName,
       overallScore: finalScore,
@@ -392,29 +468,92 @@ export function buildHourlyConditions(
     });
   }
 
-  return { hours: result, solunarToday, solunarTomorrow };
+  // Group hourly points into clean DayGroup tabs (Bugün, Yarın, +2, +3)
+  const dayMap = new Map<string, HourlyCondition[]>();
+  for (const h of result) {
+    const arr = dayMap.get(h.dateStr);
+    if (arr) arr.push(h);
+    else dayMap.set(h.dateStr, [h]);
+  }
+
+  const days: DayGroup[] = [];
+  for (const [dStr, dHours] of dayMap.entries()) {
+    if (days.length >= 4) break;
+    const labels = formatDayTabLabels(dStr, todayStr);
+    const sol = solunarByDate[dStr] ?? solunarDays[1];
+    days.push({
+      dateStr: dStr,
+      shortLabel: labels.shortLabel,
+      fullLabel: labels.fullLabel,
+      hours: dHours,
+      solunar: sol,
+      bestWindow: findBestWindowForHours(dHours),
+    });
+  }
+
+  return { hours: result, days, solunarByDate };
 }
 
-/** Smooth 0..1 curve for temperature or depth suitability */
-function rangeMatch(val: number, range: [number, number, number, number]): number {
-  const [minActive, optLow, optHigh, maxActive] = range;
-  if (val >= optLow && val <= optHigh) return 1.0;
-  if (val >= minActive && val < optLow) {
-    return 0.35 + 0.65 * ((val - minActive) / Math.max(0.1, optLow - minActive));
+/** Finds best 2–3 hour window inside any given day's hours array */
+export function findBestWindowForHours(hours: HourlyCondition[]): {
+  startTime: string;
+  endTime: string;
+  peakScore: number;
+  summary: string;
+} {
+  if (hours.length === 0) {
+    return { startTime: '--:--', endTime: '--:--', peakScore: 0, summary: 'Veri yok' };
   }
-  if (val > optHigh && val <= maxActive) {
-    return 0.35 + 0.65 * ((maxActive - val) / Math.max(0.1, maxActive - optHigh));
+  if (hours.length === 1) {
+    const h = hours[0];
+    return {
+      startTime: h.time.slice(11, 16),
+      endTime: `${String((h.hourOfDay + 1) % 24).padStart(2, '0')}:00`,
+      peakScore: h.overallScore,
+      summary: h.pressureTrendLabel,
+    };
   }
-  if (val < minActive) {
-    return clamp(0.35 - (minActive - val) * 0.08, 0.04, 0.35);
+
+  let bestIdx = 0;
+  let bestAvg = -1;
+  for (let i = 0; i < hours.length; i++) {
+    const h1 = hours[i].overallScore;
+    const h2 = hours[Math.min(i + 1, hours.length - 1)].overallScore;
+    const h3 = hours[Math.min(i + 2, hours.length - 1)].overallScore;
+    const avg = h1 * 0.4 + h2 * 0.38 + h3 * 0.22;
+    if (avg > bestAvg) {
+      bestAvg = avg;
+      bestIdx = i;
+    }
   }
-  return clamp(0.35 - (val - maxActive) * 0.08, 0.04, 0.35);
+
+  const start = hours[bestIdx];
+  const end = hours[Math.min(bestIdx + 2, hours.length - 1)];
+  const peak = Math.max(
+    start.overallScore,
+    hours[Math.min(bestIdx + 1, hours.length - 1)].overallScore,
+    end.overallScore
+  );
+
+  const cues: string[] = [];
+  if (start.isGoldenHour || end.isGoldenHour) cues.push('Altın Saat');
+  if (start.solunarWindow === 'major' || end.solunarWindow === 'major') cues.push('Solunar Majör');
+  if (start.pressureDelta3h <= -0.5) cues.push('Düşen Basınç');
+  if (cues.length === 0) cues.push(`${start.windRoseTr} ${Math.round(start.windSpeedKmh)} km/s`);
+
+  return {
+    startTime: start.time.slice(11, 16),
+    endTime: end.time.slice(11, 16),
+    peakScore: peak,
+    summary: cues.join(' • '),
+  };
 }
 
-/**
- * Computes personal local calibration adjustment (-12..+12) from the user's & friend's
- * logged catches + blank trips in similar conditions.
- */
+export function findBestWindowToday(hours: HourlyCondition[]) {
+  return findBestWindowForHours(hours.slice(0, Math.min(24, hours.length)));
+}
+
+/** Personal catch-log calibration (-12..+12) */
 export function computePersonalCalibration(
   speciesId: string,
   basin: BasinId,
@@ -450,7 +589,7 @@ export function computePersonalCalibration(
   const total = positiveWeight + blankWeight;
   if (total < 1.5) return { adjustment: 0 };
 
-  const ratio = (positiveWeight - blankWeight) / total; // -1..+1
+  const ratio = (positiveWeight - blankWeight) / total;
   const adjustment = clamp(Math.round(ratio * 12), -12, 12);
   if (Math.abs(adjustment) < 2) return { adjustment: 0 };
 
@@ -458,14 +597,12 @@ export function computePersonalCalibration(
     adjustment,
     note:
       adjustment > 0
-        ? `Günlüğünde benzer havada başarılı av var (+${adjustment})`
-        : `Günlüğünde benzer havada verimsiz/boş av kaydı var (${adjustment})`,
+        ? `Av günlüğünde benzer havada başarılı kayıt (+${adjustment})`
+        : `Av günlüğünde benzer havada boş av kaydı (${adjustment})`,
   };
 }
 
-/**
- * Scores a specific fish species at a single hour using biological + meteorological + solunar weights.
- */
+/** Continuous species-specific hourly score */
 export function scoreSpeciesAtHour(
   species: SpeciesProfile,
   hour: HourlyCondition,
@@ -483,260 +620,273 @@ export function scoreSpeciesAtHour(
 
   const basinWeight = species.basins[basin] ?? 0;
   const seasonWeight = species.monthlyWeight[monthIdx];
-  const tempMatch = rangeMatch(hour.waterTempC, species.tempRangeC);
+  const tempMatch = bandGaussian(hour.waterTempC, species.tempRangeC);
   const depthMatch =
     depthM !== null && depthM > 0
-      ? rangeMatch(depthM, species.depthRangeM)
-      : 0.84;
+      ? bandGaussian(depthM, species.depthRangeM)
+      : 0.86;
 
-  // Presence Probability (0..100): "Bu bölgede, bu mevsimde, bu sıcaklık/derinlikte olma ihtimali"
   const rawPresence =
     basinWeight * (0.42 * seasonWeight + 0.38 * tempMatch + 0.2 * depthMatch);
-  const presencePct = clamp(Math.round(rawPresence * 100), 0, 99);
+  const presencePct = clamp(Math.round(rawPresence * 100), 0, 98);
 
   const reasons: ScoreFactor[] = [];
 
-  // Base from biological presence (scaled 0..55)
-  let score = presencePct * 0.56;
+  // 1. Pressure match per species
+  const d3 = hour.pressureDelta3h;
+  let fPress = 0.6;
+  if (species.pressurePref === 'falling_strong') {
+    fPress = asymGaussian(d3, -1.3, 2.5, 1.4);
+  } else if (species.pressurePref === 'stable_high') {
+    fPress = asymGaussian(d3, -0.2, 1.8, 1.3) * 0.7 + asymGaussian(hour.pressureHpa, 1018, 10, 10) * 0.3;
+  } else if (species.pressurePref === 'falling_or_stable') {
+    fPress = asymGaussian(d3, -0.8, 2.4, 1.6);
+  } else {
+    fPress = asymGaussian(d3, -0.3, 3.2, 2.4);
+  }
 
-  // Temperature reason
-  if (tempMatch >= 0.9) {
+  // 2. Light / Time-of-day match per species (smooth!)
+  const sunAlt = hour.sunAltitudeDeg;
+  const c = hour.cloudCoverPct / 100;
+  const goldenBell = asymGaussian(sunAlt, 1.5, 8.5, 10.5);
+  let fLight = 0.55;
+  if (species.lightPref === 'dawn_dusk') {
+    const cloudHelp = sunAlt > 4 ? 0.32 + 0.36 * c : 0.45;
+    fLight = Math.max(goldenBell, cloudHelp);
+  } else if (species.lightPref === 'dawn_dusk_night') {
+    const nightVal = sunAlt < -5 ? 0.78 : 0.28 + 0.3 * c;
+    fLight = Math.max(goldenBell, nightVal);
+  } else if (species.lightPref === 'night') {
+    fLight = sunAlt < -6 ? 0.92 : sunAlt <= 2 ? 0.62 : 0.16 + 0.12 * c;
+  } else if (species.lightPref === 'day') {
+    fLight = sunAlt > 2 ? 0.74 + 0.16 * asymGaussian(hour.hourOfDay, 10, 3.5, 5) : 0.22;
+  } else {
+    fLight = 0.6 + 0.28 * goldenBell;
+  }
+
+  // 3. Wind / Wave / Current match per species (smooth!)
+  const wind = hour.windSpeedKmh;
+  const wave = hour.waveHeightM ?? 0;
+  const cur = hour.currentSpeedMs ?? 0;
+  let fWind = 0.6;
+  if (species.windWavePref === 'choppy_preferred') {
+    fWind = asymGaussian(wind, 20, 12, 14) * 0.65 + asymGaussian(wave, 0.75, 0.6, 0.75) * 0.35;
+    if (hour.coastalWind.relation === 'onshore' && wind >= 10 && wind <= 28) {
+      fWind = Math.min(1, fWind + 0.12);
+    }
+  } else if (species.windWavePref === 'calm_preferred') {
+    fWind = asymGaussian(wind, 6, 8, 10) * 0.65 + asymGaussian(wave, 0.2, 0.3, 0.5) * 0.35;
+  } else if (species.windWavePref === 'current_lover') {
+    const curScore = asymGaussian(cur, 0.45, 0.35, 0.6);
+    fWind = curScore * 0.55 + asymGaussian(wind, 15, 11, 14) * 0.45;
+  } else {
+    fWind = asymGaussian(wind, 13, 10, 13) * 0.7 + asymGaussian(wave, 0.45, 0.45, 0.65) * 0.3;
+  }
+
+  // 4. Solunar & Moon match
+  let fSolunar = hour.solunarForce;
+  if (species.moonPref === 'bright_night' && sunAlt < -4) {
+    fSolunar = clamp(fSolunar * 0.6 + (hour.moonIllumination / 100) * 0.4, 0, 1);
+  } else if (species.moonPref === 'dark_night' && sunAlt < -4) {
+    fSolunar = clamp(fSolunar * 0.6 + (1 - hour.moonIllumination / 100) * 0.4, 0, 1);
+  }
+
+  // Combined species activity score (tuned so golden/peak hours stand out clearly above baseline hours)
+  const envIndex =
+    0.24 * fPress + 0.34 * fLight + 0.22 * fWind + 0.12 * fSolunar + 0.08 * tempMatch;
+  let rawScore = presencePct * 0.38 + envIndex * 56;
+
+  if (Math.abs(hour.waterTempDelta24h) >= 2.0) {
+    rawScore -= 6;
+  }
+
+  const cal = computePersonalCalibration(species.id, basin, hour, catchLog);
+  rawScore += cal.adjustment;
+
+  // Build concise transparent tags
+  if (tempMatch >= 0.85) {
     reasons.push({
       label: `Su ${hour.waterTempC}°C`,
-      detail: `${species.nameTr} için ideal band (${species.tempRangeC[1]}–${species.tempRangeC[2]}°C)`,
+      detail: `İdeal band (${species.tempRangeC[1]}–${species.tempRangeC[2]}°C)`,
       impact: 'positive',
-      points: 12,
+      points: 10,
     });
-  } else if (tempMatch <= 0.4) {
+  } else if (tempMatch <= 0.42) {
     reasons.push({
       label: `Su ${hour.waterTempC}°C`,
       detail: `İdeal aralığın (${species.tempRangeC[1]}–${species.tempRangeC[2]}°C) dışında`,
       impact: 'negative',
-      points: -12,
+      points: -10,
     });
   }
 
-  // Depth reason if known
-  if (depthM !== null && depthM > 0) {
-    if (depthMatch >= 0.85) {
-      reasons.push({
-        label: `Derinlik ~${Math.round(depthM)} m`,
-        detail: `${species.nameTr} derinlik bandına uyumlu`,
-        impact: 'positive',
-        points: 6,
-      });
-    } else if (depthMatch < 0.45) {
-      reasons.push({
-        label: `Derinlik ~${Math.round(depthM)} m`,
-        detail: `Bu tür genelde ${species.depthRangeM[1]}–${species.depthRangeM[2]} m sever`,
-        impact: 'negative',
-        points: -8,
-      });
-    }
-  }
-
-  // Barometric Pressure (species-specific sensitivity, -14..+16)
-  let pPts = 0;
-  const d3 = hour.pressureDelta3h;
-  if (species.pressurePref === 'falling_strong') {
-    if (d3 <= -0.7) pPts = 15;
-    else if (d3 >= 1.5) pPts = -14;
-    else if (d3 >= 0.7) pPts = -7;
-    else pPts = 6;
-  } else if (species.pressurePref === 'stable_high') {
-    if (Math.abs(d3) <= 0.8 && hour.pressureHpa >= 1012) pPts = 13;
-    else if (d3 <= -0.7 && d3 > -2.5) pPts = 9;
-    else if (d3 >= 1.8) pPts = -12;
-    else pPts = 2;
-  } else if (species.pressurePref === 'falling_or_stable') {
-    if (d3 <= -0.6) pPts = 13;
-    else if (Math.abs(d3) <= 0.7) pPts = 9;
-    else if (d3 >= 1.8) pPts = -12;
-    else pPts = -4;
-  } else {
-    pPts = d3 >= 2.2 ? -6 : 5;
-  }
-  score += pPts;
   reasons.push({
     label: `Basınç ${d3 >= 0 ? '+' : ''}${d3} hPa`,
     detail: hour.pressureTrendLabel,
-    impact: pPts >= 6 ? 'positive' : pPts <= -5 ? 'negative' : 'neutral',
-    points: pPts,
+    impact: fPress >= 0.65 ? 'positive' : fPress <= 0.38 ? 'negative' : 'neutral',
+    points: Math.round((fPress - 0.5) * 16),
   });
 
-  // Light / Time of Day (species-specific, -14..+16)
-  let lPts = 0;
-  const sunAlt = hour.sunAltitudeDeg;
-  const isNight = sunAlt < -6;
-  const isGolden = hour.isGoldenHour || hour.isTwilight;
-  if (species.lightPref === 'dawn_dusk') {
-    if (isGolden) lPts = 16;
-    else if (hour.isDaylight && hour.cloudCoverPct >= 60) lPts = 8;
-    else if (hour.isDaylight) lPts = -4;
-    else lPts = 1;
-  } else if (species.lightPref === 'dawn_dusk_night') {
-    if (isGolden) lPts = 15;
-    else if (isNight) lPts = 11;
-    else if (hour.cloudCoverPct >= 70) lPts = 4;
-    else lPts = -8;
-  } else if (species.lightPref === 'night') {
-    if (isNight) lPts = 16;
-    else if (hour.isTwilight) lPts = 10;
-    else lPts = -14;
-  } else if (species.lightPref === 'day') {
-    if (hour.isDaylight && hour.hourOfDay >= 6 && hour.hourOfDay <= 13) lPts = 14;
-    else if (hour.isDaylight) lPts = 9;
-    else if (isGolden) lPts = 7;
-    else lPts = -12;
-  } else {
-    lPts = isGolden ? 8 : 4;
-  }
-  score += lPts;
-  if (Math.abs(lPts) >= 7) {
+  if (fLight >= 0.72) {
     reasons.push({
-      label: isGolden ? 'Altın Saat' : isNight ? 'Gece Suyu' : 'Gündüz',
-      detail: lPts > 0 ? `${species.nameTr} için aktif saat dilimi` : `${species.nameTr} bu ışıkta çekingen`,
-      impact: lPts > 0 ? 'positive' : 'negative',
-      points: lPts,
+      label: sunAlt < -6 ? 'Gece Suyu' : hour.isGoldenHour ? 'Altın Saat' : 'Uygun Işık',
+      detail: `${species.nameTr} için aktif saat`,
+      impact: 'positive',
+      points: 10,
+    });
+  } else if (fLight <= 0.35) {
+    reasons.push({
+      label: sunAlt < -6 ? 'Gece' : 'Parlak Güneş',
+      detail: `${species.nameTr} bu ışıkta çekingen`,
+      impact: 'negative',
+      points: -8,
     });
   }
 
-  // Wind, Wave & Current (species-specific, -16..+15)
-  let wPts = 0;
-  const wind = hour.windSpeedKmh;
-  const wave = hour.waveHeightM ?? 0;
-  const cur = hour.currentSpeedMs ?? 0;
-
-  if (species.windWavePref === 'choppy_preferred') {
-    if (wind >= 12 && wind <= 32 && wave <= 1.4) {
-      wPts = 14;
-      reasons.push({
-        label: `${hour.windRoseTr} ${Math.round(wind)} km/s`,
-        detail: `${species.nameTr} için ideal çırpıntılı/köpüklü hava!`,
-        impact: 'positive',
-        points: 14,
-      });
-    } else if (wind > 40 || wave > 2.0) {
-      wPts = -14;
-    } else if (wind < 7) {
-      wPts = -3;
-    } else {
-      wPts = 6;
-    }
-  } else if (species.windWavePref === 'calm_preferred') {
-    if (wind <= 13 && wave <= 0.45 && cur <= 0.25) {
-      wPts = 11;
-    } else if (wind > 24 || wave > 0.95 || cur > 0.55) {
-      wPts = -12;
-      reasons.push({
-        label: `Dalga/Akıntı Sert`,
-        detail: `${species.nameTr} sakin ve durgun suyu tercih eder`,
-        impact: 'negative',
-        points: -12,
-      });
-    } else {
-      wPts = -2;
-    }
-  } else if (species.windWavePref === 'current_lover') {
-    wPts = cur >= 0.3 ? 15 : cur >= 0.15 ? 11 : 2;
-    if (wind > 38 || wave > 1.8) wPts -= 12;
-    if (cur >= 0.2) {
-      reasons.push({
-        label: `Akıntı ${cur.toFixed(2)} m/s`,
-        detail: 'Akıntı avcı sürüsünü hareketlendiriyor',
-        impact: 'positive',
-        points: wPts,
-      });
-    }
-  } else {
-    if (wind >= 6 && wind <= 24 && wave <= 1.1) wPts = 9;
-    else if (wind > 36 || wave > 1.8) wPts = -12;
-    else wPts = 3;
-  }
-  score += wPts;
-
-  // Solunar & Moon (species-specific micro-timing, 0..+11)
-  let mPts = 0;
-  if (hour.solunarWindow === 'major') mPts += 6;
-  else if (hour.solunarWindow === 'minor') mPts += 3;
-
-  if (species.moonPref === 'bright_night' && isNight && hour.moonIllumination >= 60) {
-    mPts += 5;
-  } else if (species.moonPref === 'dark_night' && isNight && hour.moonIllumination <= 35) {
-    mPts += 5;
-  } else if (
-    species.moonPref === 'new_full' &&
-    (hour.moonIllumination >= 85 || hour.moonIllumination <= 15)
-  ) {
-    mPts += 4;
-  }
-  score += mPts;
-
-  // 24h SST thermal shock
-  if (Math.abs(hour.waterTempDelta24h) >= 2.0) {
-    score -= 7;
+  if (fWind >= 0.74) {
+    reasons.push({
+      label: `${hour.windRoseTr} (${hour.coastalWind.label})`,
+      detail: `${species.nameTr} için uygun su/çırpıntı`,
+      impact: 'positive',
+      points: 8,
+    });
+  } else if (fWind <= 0.34) {
+    reasons.push({
+      label: `Rüzgâr/Dalga Sert`,
+      detail: `${species.nameTr} için zorlu koşul`,
+      impact: 'negative',
+      points: -9,
+    });
   }
 
-  // Personal catch-log calibration
-  const cal = computePersonalCalibration(species.id, basin, hour, catchLog);
-  score += cal.adjustment;
   if (cal.note) {
     reasons.push({
-      label: 'Kişisel Kalibrasyon',
+      label: 'Kişisel Günlük',
       detail: cal.note,
       impact: cal.adjustment > 0 ? 'positive' : 'negative',
       points: cal.adjustment,
     });
   }
 
-  // Cap score by basin presence so out-of-basin fish never rank falsely high
-  const maxAllowed = basinWeight <= 0.1 ? 15 : 96;
-  const finalScore = compressScore(score, maxAllowed);
+  const maxAllowed = basinWeight <= 0.1 ? 15 : 95;
+  const finalScore = clamp(Math.round(rawScore), 4, maxAllowed);
 
   return {
     score: finalScore,
     presencePct,
-    reasons: reasons.slice(0, 5),
+    reasons: reasons.slice(0, 4),
     personalAdjustment: cal.adjustment,
   };
 }
 
+/** Extracts sharp, realistic productive time ranges (e.g. "06:00–09:00 • 17:00–20:00") */
+function extractActiveWindows(
+  hourlyScores: { hourOfDay: number; time: string; score: number }[]
+): ActiveTimeWindow[] {
+  if (hourlyScores.length === 0) return [];
+  const maxScore = Math.max(...hourlyScores.map((h) => h.score));
+  const minScore = Math.min(...hourlyScores.map((h) => h.score));
+  const spread = maxScore - minScore;
+  // Adaptive threshold targeting the genuine top peak hours (~top 25–35% of the day)
+  const threshold = Math.max(
+    56,
+    spread >= 8 ? Math.round(maxScore - Math.min(6, spread * 0.35)) : maxScore - 3
+  );
+
+  const fmtEnd = (hr: number) =>
+    hr === 23 ? '24:00' : `${String(hr + 1).padStart(2, '0')}:00`;
+
+  const windows: ActiveTimeWindow[] = [];
+  let startIdx: number | null = null;
+  let peak = 0;
+
+  for (let i = 0; i < hourlyScores.length; i++) {
+    const h = hourlyScores[i];
+    if (h.score >= threshold) {
+      if (startIdx === null) {
+        startIdx = i;
+        peak = h.score;
+      } else {
+        peak = Math.max(peak, h.score);
+      }
+    } else if (startIdx !== null) {
+      const endH = hourlyScores[i - 1];
+      windows.push({
+        startHour: hourlyScores[startIdx].time.slice(11, 16),
+        endHour: fmtEnd(endH.hourOfDay),
+        peakScore: peak,
+      });
+      startIdx = null;
+    }
+  }
+  if (startIdx !== null) {
+    const endH = hourlyScores[hourlyScores.length - 1];
+    windows.push({
+      startHour: hourlyScores[startIdx].time.slice(11, 16),
+      endHour: fmtEnd(endH.hourOfDay),
+      peakScore: peak,
+    });
+  }
+
+  // If a single window spans >=16 hours (unusually flat high day), tighten to best 3h peak slice
+  if (windows.length === 1 && windows[0].startHour === '00:00' && windows[0].endHour === '24:00') {
+    let bestI = 0;
+    for (let i = 1; i < hourlyScores.length; i++) {
+      if (hourlyScores[i].score > hourlyScores[bestI].score) bestI = i;
+    }
+    const lo = Math.max(0, bestI - 1);
+    const hi = Math.min(hourlyScores.length - 1, bestI + 1);
+    return [
+      {
+        startHour: hourlyScores[lo].time.slice(11, 16),
+        endHour: fmtEnd(hourlyScores[hi].hourOfDay),
+        peakScore: maxScore,
+      },
+    ];
+  }
+
+  return windows.sort((a, b) => b.peakScore - a.peakScore).slice(0, 2);
+}
+
 /**
- * Ranks all relevant species for the selected location, basin, depth, and hour,
- * also finding each species' peak hour in the next 24 hours and checking 6/2 Tebliğ legal status.
+ * Ranks relevant species for the selected day & hour.
+ * Defaults to 100% Shore Fishing (`includeBoatSpecies = false`).
  */
-export function rankSpeciesForLocation(
-  hours: HourlyCondition[],
-  selectedHourIdx: number,
+export function rankSpeciesForDay(
+  dayHours: HourlyCondition[],
+  selectedHourInDayIdx: number,
   basin: BasinId,
   depthM: number | null,
-  catchLog: CatchEntry[]
+  catchLog: CatchEntry[],
+  includeBoatSpecies = false
 ): SpeciesPrediction[] {
-  if (hours.length === 0) return [];
-  const targetHour = hours[clamp(selectedHourIdx, 0, hours.length - 1)];
+  if (dayHours.length === 0) return [];
+  const targetHour = dayHours[clamp(selectedHourInDayIdx, 0, dayHours.length - 1)];
   const targetDate = new Date(targetHour.timestamp);
-  const next24 = hours.slice(0, Math.min(24, hours.length));
 
-  const candidates = SPECIES_DATABASE.filter((sp) => (sp.basins[basin] ?? 0) >= 0.15);
+  const candidates = SPECIES_DATABASE.filter((sp) => {
+    if (!includeBoatSpecies && sp.boatPrimary) return false;
+    return (sp.basins[basin] ?? 0) >= 0.15;
+  });
 
   const predictions: SpeciesPrediction[] = candidates.map((species) => {
     const cur = scoreSpeciesAtHour(species, targetHour, basin, depthM, catchLog);
-
-    let bestHourToday = { time: targetHour.time, score: cur.score };
-    for (const h of next24) {
-      const s = scoreSpeciesAtHour(species, h, basin, depthM, catchLog).score;
-      if (s > bestHourToday.score) {
-        bestHourToday = { time: h.time, score: s };
-      }
-    }
-
+    const hourlyScores = dayHours.map((h) => ({
+      hourOfDay: h.hourOfDay,
+      time: h.time,
+      score: scoreSpeciesAtHour(species, h, basin, depthM, catchLog).score,
+    }));
+    const dayPeakScore = Math.max(...hourlyScores.map((x) => x.score));
+    const activeWindows = extractActiveWindows(hourlyScores);
     const legalStatus = isSpeciesClosedOnDate(species, targetDate);
 
     return {
       species,
       score: cur.score,
+      dayPeakScore,
       presencePct: cur.presencePct,
-      bestHourToday,
+      activeWindows,
+      hourlyScores,
       reasons: cur.reasons,
       isClosedToday: legalStatus.closed,
       closedReason: legalStatus.note,
@@ -744,61 +894,12 @@ export function rankSpeciesForLocation(
     };
   });
 
-  // Sort: open-season species by combined score + presence first, closed species clearly flagged below if low
   predictions.sort((a, b) => {
     if (a.isClosedToday !== b.isClosedToday) return a.isClosedToday ? 1 : -1;
-    const rankA = a.score * 0.65 + a.presencePct * 0.35;
-    const rankB = b.score * 0.65 + b.presencePct * 0.35;
+    const rankA = a.score * 0.55 + a.dayPeakScore * 0.2 + a.presencePct * 0.25;
+    const rankB = b.score * 0.55 + b.dayPeakScore * 0.2 + b.presencePct * 0.25;
     return rankB - rankA;
   });
 
   return predictions;
-}
-
-/** Finds the highest-scoring contiguous 2–3 hour window in the next 24 hours */
-export function findBestWindowToday(hours: HourlyCondition[]): {
-  startTime: string;
-  endTime: string;
-  peakScore: number;
-  summary: string;
-} {
-  const slice = hours.slice(0, Math.min(24, hours.length));
-  if (slice.length === 0) {
-    return { startTime: '--:--', endTime: '--:--', peakScore: 0, summary: 'Veri yok' };
-  }
-
-  let bestIdx = 0;
-  let bestAvg = -1;
-  for (let i = 0; i < slice.length; i++) {
-    const h1 = slice[i].overallScore;
-    const h2 = slice[Math.min(i + 1, slice.length - 1)].overallScore;
-    const h3 = slice[Math.min(i + 2, slice.length - 1)].overallScore;
-    const avg = h1 * 0.4 + h2 * 0.38 + h3 * 0.22;
-    if (avg > bestAvg) {
-      bestAvg = avg;
-      bestIdx = i;
-    }
-  }
-
-  const start = slice[bestIdx];
-  const end = slice[Math.min(bestIdx + 2, slice.length - 1)];
-  const peak = Math.max(
-    start.overallScore,
-    slice[Math.min(bestIdx + 1, slice.length - 1)].overallScore,
-    end.overallScore
-  );
-
-  const fmt = (iso: string) => iso.slice(11, 16);
-  const cues: string[] = [];
-  if (start.isGoldenHour || end.isGoldenHour) cues.push('Altın saat');
-  if (start.solunarWindow === 'major' || end.solunarWindow === 'major') cues.push('Solunar Majör');
-  if (start.pressureDelta3h <= -0.6) cues.push('Düşen basınç');
-  if (cues.length === 0) cues.push(`${start.windRoseTr} ${Math.round(start.windSpeedKmh)} km/s`);
-
-  return {
-    startTime: fmt(start.time),
-    endTime: fmt(end.time),
-    peakScore: peak,
-    summary: cues.join(' • '),
-  };
 }

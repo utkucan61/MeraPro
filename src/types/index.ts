@@ -25,10 +25,12 @@ export type PressurePreference =
   | 'tolerant';
 
 export type WindWavePreference =
-  | 'choppy_preferred' // örn. Levrek havası
+  | 'choppy_preferred'
   | 'light_moderate'
   | 'calm_preferred'
   | 'current_lover';
+
+export type AppTheme = 'ocean' | 'aegean' | 'dawn' | 'night';
 
 export interface Spot {
   id: string;
@@ -87,23 +89,30 @@ export interface SolunarDay {
   moonset: Date | null;
   moonTransit: Date | null;
   moonNadir: Date | null;
-  moonIllumination: number; // 0..100
-  moonAgeDays: number; // 0..29.53
+  moonIllumination: number;
+  moonAgeDays: number;
   moonPhaseName: string;
   moonPhaseEmoji: string;
   periods: SolunarPeriod[];
-  dayRating: number; // 0..100 baseline solunar quality
+  dayRating: number;
 }
 
 export interface ScoreFactor {
   label: string;
   detail: string;
   impact: 'positive' | 'neutral' | 'negative';
-  points: number; // contribution delta for transparency
+  points: number;
+}
+
+export interface CoastalWindEffect {
+  relation: 'onshore' | 'offshore' | 'cross';
+  label: string;
+  castingNote: string;
 }
 
 export interface HourlyCondition {
   time: string;
+  dateStr: string; // YYYY-MM-DD
   timestamp: number;
   hourOfDay: number;
   // Weather
@@ -116,6 +125,7 @@ export interface HourlyCondition {
   windGustKmh: number;
   windDirDeg: number;
   windRoseTr: string;
+  coastalWind: CoastalWindEffect;
   cloudCoverPct: number;
   precipMm: number;
   // Water / Marine
@@ -137,6 +147,7 @@ export interface HourlyCondition {
   isGoldenHour: boolean;
   isTwilight: boolean;
   solunarWindow: 'major' | 'minor' | 'none';
+  solunarForce: number; // continuous 0..1 gravitational pull
   moonIllumination: number;
   moonPhaseName: string;
   // Scores
@@ -147,11 +158,11 @@ export interface HourlyCondition {
 }
 
 export interface LegalRule {
-  minSizeCm: number | null; // null = Tebliğde özel boy sınırı yok
-  vicdaniMinCm?: number; // Etik önerilen boy
-  dailyLimitText: string; // örn. "Toplam 5 kg" veya "En fazla 3 adet"
+  minSizeCm: number | null;
+  vicdaniMinCm?: number;
+  dailyLimitText: string;
   closedSeason?: {
-    startMonth: number; // 1..12
+    startMonth: number;
     startDay: number;
     endMonth: number;
     endDay: number;
@@ -169,7 +180,7 @@ export interface RigSpec {
   mainLine: string;
   leaderLine: string;
   hookSpec: string;
-  baseWeightGr: [number, number]; // min..max in calm water
+  baseWeightGr: [number, number];
   rigType: string;
   lureSizeCm?: string;
   tip: string;
@@ -180,8 +191,11 @@ export interface SpeciesProfile {
   nameTr: string;
   latinName: string;
   category: 'marine' | 'freshwater';
-  basins: Partial<Record<BasinId, number>>; // 0..1 habitat presence weight per basin
-  /** 12-month seasonal availability/migration multiplier (index 0=Jan..11=Dec), values 0..1 */
+  /** True if species is primarily caught by boat/offshore and hidden in default Shore Mode */
+  boatPrimary?: boolean;
+  /** Basin presence for shore fishing (0..1) */
+  basins: Partial<Record<BasinId, number>>;
+  /** 12-month seasonal availability/migration multiplier (0=Jan..11=Dec) */
   monthlyWeight: [
     number, number, number, number, number, number,
     number, number, number, number, number, number
@@ -208,17 +222,26 @@ export interface SpeciesProfile {
   styles: RigSpec[];
   legal: LegalRule;
   shortBehaviorNote: string;
+  cautionNote?: string;
+}
+
+export interface ActiveTimeWindow {
+  startHour: string; // e.g. "06:00"
+  endHour: string; // e.g. "08:00"
+  peakScore: number;
 }
 
 export interface SpeciesPrediction {
   species: SpeciesProfile;
   score: number; // 0..100 for selected hour
-  presencePct: number; // 0..100 seasonal+basin+temp+depth presence probability
-  bestHourToday: { time: string; score: number };
+  dayPeakScore: number; // max score on selected day
+  presencePct: number; // 0..100 seasonal+basin+temp+depth presence
+  activeWindows: ActiveTimeWindow[];
+  hourlyScores: { hourOfDay: number; time: string; score: number }[];
   reasons: ScoreFactor[];
   isClosedToday: boolean;
   closedReason?: string;
-  personalAdjustment: number; // from user catch log calibration (-12..+12)
+  personalAdjustment: number;
 }
 
 export interface DynamicRigAdvice {
@@ -235,6 +258,21 @@ export interface DynamicRigAdvice {
   closedReason?: string;
 }
 
+export interface DayPlanBriefing {
+  dateStr: string;
+  dayLabel: string;
+  verdict: 'excellent' | 'good' | 'fair' | 'risky';
+  verdictTitle: string;
+  avgScore: number;
+  peakScore: number;
+  bestWindowsText: string;
+  avoidText: string | null;
+  summaryParagraph: string;
+  windAndSeaNote: string;
+  gearChecklist: string[];
+  topTargets: string[];
+}
+
 export interface CatchEntry {
   id: string;
   timestamp: number;
@@ -244,14 +282,13 @@ export interface CatchEntry {
   lat: number;
   lon: number;
   basin: BasinId;
-  speciesId: string; // 'blank' for boş av (no catch)
+  speciesId: string;
   speciesName: string;
   count: number;
   maxLengthCm?: number;
   style: FishingStyle;
   baitOrLure: string;
   notes?: string;
-  // Auto-captured environment snapshot
   env: {
     pressureHpa: number;
     pressureDelta3h: number;
@@ -265,6 +302,20 @@ export interface CatchEntry {
   };
 }
 
+export interface DayGroup {
+  dateStr: string;
+  shortLabel: string; // Bugün, Yarın, Çar, Per
+  fullLabel: string; // 23 Ara Salı
+  hours: HourlyCondition[];
+  solunar: SolunarDay;
+  bestWindow: {
+    startTime: string;
+    endTime: string;
+    peakScore: number;
+    summary: string;
+  };
+}
+
 export interface ForecastBundle {
   spot: Spot;
   basin: BasinId;
@@ -273,13 +324,6 @@ export interface ForecastBundle {
   fetchedAt: number;
   fromCache: boolean;
   hours: HourlyCondition[];
-  solunarToday: SolunarDay;
-  solunarTomorrow: SolunarDay;
-  bestWindowToday: {
-    startTime: string;
-    endTime: string;
-    peakScore: number;
-    summary: string;
-  };
-  speciesRanking: SpeciesPrediction[];
+  days: DayGroup[];
+  solunarByDate: Record<string, SolunarDay>;
 }

@@ -2,11 +2,8 @@ import type { SolunarDay, SolunarPeriod } from '../types/index.ts';
 
 /**
  * Pure, zero-dependency astronomical Solunar calculator based on Jean Meeus
- * "Astronomical Algorithms" low/medium-precision solar & lunar ephemerides.
- * Accuracy:
- * - Sunrise / Sunset / Civil Twilight: ~1 minute
- * - Moon Phase & Illumination: ~0.5%
- * - Moon Upper/Lower Transit (Major) & Rise/Set (Minor): ~2-4 minutes
+ * solar & lunar ephemerides. Includes continuous Gaussian gravitational pull curve
+ * so hourly fishing scores evolve smoothly rather than stepping in flat plateaus.
  */
 
 const RAD = Math.PI / 180;
@@ -30,17 +27,16 @@ function gmstDeg(d: number): number {
   return normDeg(280.46061837 + 360.98564736629 * d);
 }
 
-/** Sun equatorial coordinates (RA deg, Dec deg) + ecliptic longitude */
 export function getSunCoords(date: Date): {
   raDeg: number;
   decDeg: number;
   eclLonDeg: number;
 } {
   const d = daysSinceJ2000(date);
-  const g = normDeg(357.5291 + 0.98560028 * d); // mean anomaly
-  const q = normDeg(280.459 + 0.98564736 * d); // mean longitude
-  const L = normDeg(q + 1.915 * Math.sin(g * RAD) + 0.02 * Math.sin(2 * g * RAD)); // ecliptic lon
-  const e = 23.4393 - 0.0000003563 * d; // obliquity
+  const g = normDeg(357.5291 + 0.98560028 * d);
+  const q = normDeg(280.459 + 0.98564736 * d);
+  const L = normDeg(q + 1.915 * Math.sin(g * RAD) + 0.02 * Math.sin(2 * g * RAD));
+  const e = 23.4393 - 0.0000003563 * d;
 
   const sinL = Math.sin(L * RAD);
   const cosL = Math.cos(L * RAD);
@@ -49,7 +45,6 @@ export function getSunCoords(date: Date): {
   return { raDeg, decDeg, eclLonDeg: L };
 }
 
-/** Sun altitude in degrees above horizon at (lat, lon) */
 export function getSunAltitudeDeg(date: Date, lat: number, lon: number): number {
   const d = daysSinceJ2000(date);
   const { raDeg, decDeg } = getSunCoords(date);
@@ -61,10 +56,6 @@ export function getSunAltitudeDeg(date: Date, lat: number, lon: number): number 
   return Math.asin(Math.max(-1, Math.min(1, sinAlt))) * DEG;
 }
 
-/**
- * Moon equatorial coordinates using key Meeus periodic terms
- * (~0.15° precision, plenty for accurate Moonrise/Moonset/Transit & Illumination)
- */
 export function getMoonCoords(date: Date): {
   raDeg: number;
   decDeg: number;
@@ -72,13 +63,12 @@ export function getMoonCoords(date: Date): {
   eclLatDeg: number;
 } {
   const d = daysSinceJ2000(date);
-  const L = normDeg(218.316 + 13.176396 * d); // mean longitude
-  const M = normDeg(134.963 + 13.064993 * d); // moon mean anomaly
-  const F = normDeg(93.272 + 13.22935 * d); // argument of latitude
-  const Ms = normDeg(357.529 + 0.98560028 * d); // sun mean anomaly
-  const D = normDeg(297.85 + 12.190749 * d); // mean elongation
+  const L = normDeg(218.316 + 13.176396 * d);
+  const M = normDeg(134.963 + 13.064993 * d);
+  const F = normDeg(93.272 + 13.22935 * d);
+  const Ms = normDeg(357.529 + 0.98560028 * d);
+  const D = normDeg(297.85 + 12.190749 * d);
 
-  // Periodic perturbations in longitude (degrees)
   const lon =
     L +
     6.289 * Math.sin(M * RAD) +
@@ -88,7 +78,6 @@ export function getMoonCoords(date: Date): {
     0.186 * Math.sin(Ms * RAD) -
     0.114 * Math.sin(2 * F * RAD);
 
-  // Periodic perturbations in latitude (degrees)
   const latEcl =
     5.128 * Math.sin(F * RAD) +
     0.281 * Math.sin((M + F) * RAD) +
@@ -110,7 +99,6 @@ export function getMoonCoords(date: Date): {
   return { raDeg, decDeg, eclLonDeg: normDeg(lon), eclLatDeg: latEcl };
 }
 
-/** Local Hour Angle of the Moon in range (-180, +180] degrees */
 function getMoonHourAngleDeg(date: Date, lon: number): number {
   const d = daysSinceJ2000(date);
   const { raDeg } = getMoonCoords(date);
@@ -120,7 +108,6 @@ function getMoonHourAngleDeg(date: Date, lon: number): number {
   return ha;
 }
 
-/** Moon topocentric-adjusted altitude in degrees */
 function getMoonAltitudeDeg(date: Date, lat: number, lon: number): number {
   const d = daysSinceJ2000(date);
   const { raDeg, decDeg } = getMoonCoords(date);
@@ -130,16 +117,13 @@ function getMoonAltitudeDeg(date: Date, lat: number, lon: number): number {
     Math.sin(lat * RAD) * Math.sin(decDeg * RAD) +
     Math.cos(lat * RAD) * Math.cos(decDeg * RAD) * Math.cos(ha);
   const geocentricAlt = Math.asin(Math.max(-1, Math.min(1, sinAlt))) * DEG;
-  // Horizontal parallax (~0.95°) pulls apparent altitude down by ~0.95 * cos(alt)
-  // Atmospheric refraction (~0.57°) lifts horizon objects up
   return geocentricAlt - 0.95 * Math.cos(geocentricAlt * RAD) + 0.57;
 }
 
-/** Moon illumination percentage (0..100), lunar age (0..29.53 days) and Turkish phase name */
 export function getMoonPhaseInfo(date: Date): {
   illumination: number;
   ageDays: number;
-  phaseFraction: number; // 0=new, 0.5=full
+  phaseFraction: number;
   phaseName: string;
   emoji: string;
 } {
@@ -167,7 +151,7 @@ export function getMoonPhaseInfo(date: Date): {
   } else if (ageDays < 16.61) {
     phaseName = 'Dolunay';
     emoji = '🌕';
-  } else if (ageDays < 20.30) {
+  } else if (ageDays < 20.3) {
     phaseName = 'Küçülen Şişkin Ay';
     emoji = '🌖';
   } else if (ageDays < 23.99) {
@@ -181,7 +165,6 @@ export function getMoonPhaseInfo(date: Date): {
   return { illumination, ageDays: Number(ageDays.toFixed(1)), phaseFraction, phaseName, emoji };
 }
 
-/** Binary-search exact crossing time of a continuous function between t1 and t2 */
 function refineCrossing(
   fn: (t: number) => number,
   t1: number,
@@ -203,10 +186,6 @@ function refineCrossing(
   return new Date(Math.round((lo + hi) / 2));
 }
 
-/**
- * Computes full Solunar schedule for a local calendar day (`YYYY-MM-DD` in user's local timezone
- * or given `dayStart` local midnight Date).
- */
 export function computeSolunarDay(dayDate: Date, lat: number, lon: number): SolunarDay {
   const start = new Date(
     dayDate.getFullYear(),
@@ -218,7 +197,7 @@ export function computeSolunarDay(dayDate: Date, lat: number, lon: number): Solu
     0
   );
   const startMs = start.getTime();
-  const stepMs = 15 * 60 * 1000; // 15-min coarse scan -> refined to ~1 sec
+  const stepMs = 15 * 60 * 1000;
   const steps = 96;
 
   let sunrise: Date | null = null;
@@ -266,11 +245,9 @@ export function computeSolunarDay(dayDate: Date, lat: number, lon: number): Solu
     }
 
     const curMoonHa = moonHaFn(tCurr);
-    // Upper transit: HA crosses 0 from negative to positive (without wrap)
     if (prevMoonHa < 0 && curMoonHa >= 0 && Math.abs(curMoonHa - prevMoonHa) < 90 && !moonTransit) {
       moonTransit = refineCrossing(moonHaFn, tPrev, tCurr);
     }
-    // Lower transit (Nadir): HA wraps from +180 to -180
     if (prevMoonHa > 90 && curMoonHa < -90 && !moonNadir) {
       const nadirFn = (t: number) => {
         const ha = moonHaFn(t);
@@ -302,26 +279,23 @@ export function computeSolunarDay(dayDate: Date, lat: number, lon: number): Solu
     });
   };
 
-  addWindow(moonTransit, 'major', 'Majör Dönem (Ay Tepede)', 60);
-  addWindow(moonNadir, 'major', 'Majör Dönem (Ay Altta)', 60);
-  addWindow(moonrise, 'minor', 'Minör Dönem (Ay Doğuşu)', 30);
-  addWindow(moonset, 'minor', 'Minör Dönem (Ay Batışı)', 30);
+  addWindow(moonTransit, 'major', 'Solunar Majör (Ay Tepede)', 60);
+  addWindow(moonNadir, 'major', 'Solunar Majör (Ay Altta)', 60);
+  addWindow(moonrise, 'minor', 'Solunar Minör (Ay Doğuşu)', 30);
+  addWindow(moonset, 'minor', 'Solunar Minör (Ay Batışı)', 30);
   periods.sort((a, b) => a.start.getTime() - b.start.getTime());
 
   const noon = new Date(startMs + 12 * 3600000);
   const moonInfo = getMoonPhaseInfo(noon);
-
-  // Day baseline solunar rating: higher near New Moon & Full Moon + overlap with dawn/dusk
-  const syzygyStrength = Math.abs(Math.cos(moonInfo.phaseFraction * 2 * Math.PI)); // 1 at new/full, 0 at quarters
+  const syzygyStrength = Math.abs(Math.cos(moonInfo.phaseFraction * 2 * Math.PI));
   let dayRating = 52 + Math.round(syzygyStrength * 30);
 
-  // Bonus if any Major period overlaps Sunrise or Sunset within 60 min
   const sunEvents = [sunrise, sunset].filter((d): d is Date => d !== null);
   for (const p of periods) {
     if (p.type === 'major') {
       for (const se of sunEvents) {
         if (Math.abs(p.peak.getTime() - se.getTime()) <= 75 * 60000) {
-          dayRating = Math.min(98, dayRating + 14);
+          dayRating = Math.min(96, dayRating + 12);
         }
       }
     }
@@ -350,7 +324,6 @@ export function computeSolunarDay(dayDate: Date, lat: number, lon: number): Solu
   };
 }
 
-/** Checks whether a specific timestamp falls inside any Major or Minor solunar period */
 export function getSolunarWindowAt(
   timestamp: number,
   solunarDays: SolunarDay[]
@@ -370,6 +343,29 @@ export function getSolunarWindowAt(
     }
   }
   return 'none';
+}
+
+/**
+ * Continuous Gaussian solunar pull index in [0, 1] peaking smoothly at exact Major (1.0)
+ * and Minor (0.65) transits, eliminating artificial flat hourly steps.
+ */
+export function getContinuousSolunarForce(
+  timestamp: number,
+  solunarDays: SolunarDay[],
+  phaseFraction: number
+): number {
+  let maxBell = 0;
+  for (const day of solunarDays) {
+    for (const p of day.periods) {
+      const diffMin = Math.abs(timestamp - p.peak.getTime()) / 60000;
+      const sigma = p.type === 'major' ? 75 : 45;
+      const amp = p.type === 'major' ? 1.0 : 0.62;
+      const val = amp * Math.exp(-(diffMin * diffMin) / (2 * sigma * sigma));
+      if (val > maxBell) maxBell = val;
+    }
+  }
+  const syzygy = Math.abs(Math.cos(phaseFraction * 2 * Math.PI)); // 0..1
+  return Number(Math.min(1, maxBell * 0.78 + syzygy * 0.22).toFixed(3));
 }
 
 export function formatHHMM(date: Date | null): string {

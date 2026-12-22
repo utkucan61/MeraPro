@@ -1,34 +1,81 @@
 @import "tailwindcss";
 @import "maplibre-gl/dist/maplibre-gl.css";
 
+/* ============================================================================
+   4 Researched Marine Color Palettes (Avoids pure #000 halation, crisp legibility)
+   ============================================================================ */
 :root,
 [data-theme="ocean"] {
-  --bg-app: #07111f;
-  --bg-card: #0e1c30;
-  --bg-card-2: #142640;
-  --border-subtle: rgba(148, 163, 184, 0.16);
+  --bg-app: #08111e;
+  --bg-card: #0f1d33;
+  --bg-card-2: #162844;
+  --bg-glass: rgba(15, 29, 51, 0.86);
+  --border-subtle: rgba(148, 163, 184, 0.14);
+  --border-accent: rgba(34, 211, 238, 0.34);
   --text-primary: #f1f5f9;
   --text-secondary: #94a3b8;
   --accent: #22d3ee;
-  --accent-strong: #06b6d4;
+  --accent-soft: rgba(34, 211, 238, 0.14);
+  --accent-contrast: #06131f;
   --good: #34d399;
   --warn: #fbbf24;
   --bad: #f87171;
+  --orb-glow: rgba(34, 211, 238, 0.22);
+}
+
+[data-theme="aegean"] {
+  --bg-app: #061519;
+  --bg-card: #0b2229;
+  --bg-card-2: #11303a;
+  --bg-glass: rgba(11, 34, 41, 0.88);
+  --border-subtle: rgba(94, 234, 212, 0.14);
+  --border-accent: rgba(20, 184, 166, 0.38);
+  --text-primary: #ecfeff;
+  --text-secondary: #8eb6be;
+  --accent: #2dd4bf;
+  --accent-soft: rgba(45, 212, 191, 0.15);
+  --accent-contrast: #041519;
+  --good: #34d399;
+  --warn: #fbbf24;
+  --bad: #fb7185;
+  --orb-glow: rgba(45, 212, 191, 0.24);
+}
+
+[data-theme="dawn"] {
+  --bg-app: #0c0f1d;
+  --bg-card: #151a30;
+  --bg-card-2: #1e2542;
+  --bg-glass: rgba(21, 26, 48, 0.88);
+  --border-subtle: rgba(165, 180, 252, 0.15);
+  --border-accent: rgba(251, 146, 60, 0.38);
+  --text-primary: #f8fafc;
+  --text-secondary: #9aa5c4;
+  --accent: #fb923c;
+  --accent-soft: rgba(251, 146, 60, 0.15);
+  --accent-contrast: #140c06;
+  --good: #34d399;
+  --warn: #fbbf24;
+  --bad: #f87171;
+  --orb-glow: rgba(251, 146, 60, 0.24);
 }
 
 /* Gece Avı Kırmızı Işık Modu — karanlıkta göz adaptasyonunu korur */
 [data-theme="night"] {
-  --bg-app: #090304;
-  --bg-card: #160709;
-  --bg-card-2: #220b0e;
-  --border-subtle: rgba(239, 68, 68, 0.25);
+  --bg-app: #090203;
+  --bg-card: #150608;
+  --bg-card-2: #210a0d;
+  --bg-glass: rgba(21, 6, 8, 0.92);
+  --border-subtle: rgba(239, 68, 68, 0.22);
+  --border-accent: rgba(239, 68, 68, 0.48);
   --text-primary: #fca5a5;
   --text-secondary: #b91c1c;
   --accent: #ef4444;
-  --accent-strong: #dc2626;
+  --accent-soft: rgba(239, 68, 68, 0.16);
+  --accent-contrast: #1a0406;
   --good: #f87171;
   --warn: #fb923c;
   --bad: #dc2626;
+  --orb-glow: rgba(239, 68, 68, 0.25);
 }
 
 html,
@@ -42,18 +89,33 @@ body,
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
   -webkit-tap-highlight-color: transparent;
   overscroll-behavior-y: none;
+  transition: background-color 280ms ease, color 220ms ease;
 }
 
 .mp-card {
-  background-color: var(--bg-card);
+  background: linear-gradient(180deg, var(--bg-card) 0%, color-mix(in srgb, var(--bg-card) 92%, black) 100%);
   border: 1px solid var(--border-subtle);
-  border-radius: 16px;
+  border-radius: 18px;
+  box-shadow: 0 6px 24px -12px rgba(0, 0, 0, 0.55);
+  transition: background-color 260ms ease, border-color 220ms ease;
 }
 
 .mp-card-soft {
   background-color: var(--bg-card-2);
   border: 1px solid var(--border-subtle);
-  border-radius: 12px;
+  border-radius: 13px;
+}
+
+.mp-accent-btn {
+  background-color: var(--accent);
+  color: var(--accent-contrast);
+  font-weight: 700;
+}
+
+.mp-accent-pill {
+  background-color: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--border-accent);
 }
 
 .safe-top {
@@ -64,7 +126,81 @@ body,
   padding-bottom: max(env(safe-area-inset-bottom), 10px);
 }
 
-/* Custom subtle scrollbars */
+/* ============================================================================
+   Smooth Ocean-Inspired Animations (60fps GPU-friendly transforms)
+   ============================================================================ */
+@keyframes tabEnter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes modalUp {
+  from {
+    opacity: 0;
+    transform: translateY(28px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes waveDriftA {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+@keyframes waveDriftB {
+  0% {
+    transform: translateX(-50%);
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+
+@keyframes livePulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(1.35);
+  }
+}
+
+.animate-tab-in {
+  animation: tabEnter 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-modal-up {
+  animation: modalUp 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.wave-drift-1 {
+  animation: waveDriftA 5.5s linear infinite;
+}
+
+.wave-drift-2 {
+  animation: waveDriftB 8.5s linear infinite;
+}
+
+.pulse-live {
+  animation: livePulse 2.2s ease-in-out infinite;
+}
+
+/* Subtle scrollbars */
 ::-webkit-scrollbar {
   width: 4px;
   height: 4px;
@@ -77,7 +213,7 @@ body,
   border-radius: 999px;
 }
 
-/* MapLibre night mode red filter so satellite doesn't blind night anglers */
+/* Night mode red filter on MapLibre canvas */
 [data-theme="night"] .maplibregl-canvas {
   filter: sepia(1) hue-rotate(-52deg) saturate(2.5) brightness(0.65);
 }

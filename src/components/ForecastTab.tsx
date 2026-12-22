@@ -1,6 +1,9 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
   Compass,
   Droplets,
   Gauge,
@@ -11,79 +14,119 @@ import {
   Thermometer,
   Waves,
   Wind,
-  ChevronRight,
+  CheckCircle2,
 } from 'lucide-react';
-import { formatCompassArrow } from '../engine/basin.ts';
+import { buildDayPlanBriefing } from '../engine/planner.ts';
 import { formatHHMM } from '../engine/solunar.ts';
-import type { ForecastBundle, SpeciesPrediction } from '../types/index.ts';
+import type {
+  DayGroup,
+  ForecastBundle,
+  SpeciesPrediction,
+} from '../types/index.ts';
 
 interface ForecastTabProps {
   bundle: ForecastBundle;
+  selectedDayIdx: number;
   selectedHourIdx: number;
-  onSelectHour: (idx: number) => void;
+  daySpeciesRanking: SpeciesPrediction[];
+  onSelectDay: (dayIdx: number) => void;
+  onSelectHour: (hourIdx: number) => void;
   onSelectSpeciesForAdvice: (speciesId: string) => void;
   onOpenSpeciesTab: () => void;
 }
 
-function scoreColorClass(score: number): string {
-  if (score >= 76) return 'text-emerald-400';
-  if (score >= 58) return 'text-cyan-400';
-  if (score >= 42) return 'text-amber-400';
-  return 'text-rose-400';
-}
-
-function barColorHex(score: number): string {
+function scoreColorHex(score: number): string {
   if (score >= 76) return '#34d399';
   if (score >= 58) return '#22d3ee';
   if (score >= 42) return '#fbbf24';
   return '#f87171';
 }
 
-function formatDayShort(iso: string, baseIso: string): string {
-  const d1 = iso.slice(0, 10);
-  const d0 = baseIso.slice(0, 10);
-  if (d1 === d0) return 'Bugün';
-  const dt = new Date(iso);
-  const base = new Date(baseIso);
-  const diffDays = Math.round(
-    (new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime() -
-      new Date(base.getFullYear(), base.getMonth(), base.getDate()).getTime()) /
-      86400000
-  );
-  if (diffDays === 1) return 'Yarın';
-  const days = ['Paz', 'Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt'];
-  return `${dt.getDate()}.${dt.getMonth() + 1} ${days[dt.getDay()]}`;
+function scoreTextClass(score: number): string {
+  if (score >= 76) return 'text-emerald-400';
+  if (score >= 58) return 'text-cyan-400';
+  if (score >= 42) return 'text-amber-400';
+  return 'text-rose-400';
 }
 
 export const ForecastTab: React.FC<ForecastTabProps> = ({
   bundle,
+  selectedDayIdx,
   selectedHourIdx,
+  daySpeciesRanking,
+  onSelectDay,
   onSelectHour,
   onSelectSpeciesForAdvice,
   onOpenSpeciesTab,
 }) => {
-  const hour = bundle.hours[selectedHourIdx] ?? bundle.hours[0];
-  if (!hour) return null;
+  const [plannerOpen, setPlannerOpen] = useState(true);
+  const [detailsOpen, setDetailsOpen] = useState(false);
 
-  const baseIso = bundle.hours[0].time;
-  const displayHours = bundle.hours.slice(0, 72);
-  const top3: SpeciesPrediction[] = bundle.speciesRanking
-    .filter((s) => !s.isClosedToday)
-    .slice(0, 3);
+  const activeDay: DayGroup | undefined =
+    bundle.days[selectedDayIdx] ?? bundle.days[0];
+  const hour =
+    activeDay?.hours[selectedHourIdx] ?? activeDay?.hours[0];
 
-  // Circular gauge math
-  const radius = 44;
-  const circumference = 2 * Math.PI * radius;
-  const dashOffset = circumference * (1 - hour.overallScore / 100);
+  const briefing = useMemo(() => {
+    if (!activeDay) return null;
+    return buildDayPlanBriefing(
+      bundle.spot.name,
+      activeDay,
+      daySpeciesRanking,
+      bundle.depthM
+    );
+  }, [bundle.spot.name, activeDay, daySpeciesRanking, bundle.depthM]);
+
+  if (!activeDay || !hour || !briefing) return null;
+
+  const top3 = daySpeciesRanking.filter((s) => !s.isClosedToday).slice(0, 3);
+  const liquidTopPct = Math.max(8, Math.min(92, 100 - hour.overallScore));
+  const orbColor = scoreColorHex(hour.overallScore);
+
+  const verdictStyle =
+    briefing.verdict === 'excellent'
+      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+      : briefing.verdict === 'good'
+      ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/35'
+      : briefing.verdict === 'risky'
+      ? 'bg-rose-500/15 text-rose-300 border-rose-500/35'
+      : 'bg-amber-500/15 text-amber-300 border-amber-500/35';
 
   return (
-    <div className="space-y-3.5 pb-6">
-      {/* Safety Warnings if severe weather */}
+    <div className="space-y-4 pb-6">
+      {/* 4-Day Selector Tabs (Bugün / Yarın / +2 / +3) */}
+      <div className="grid grid-cols-4 gap-1.5">
+        {bundle.days.map((d, idx) => {
+          const active = idx === selectedDayIdx;
+          return (
+            <button
+              key={d.dateStr}
+              onClick={() => onSelectDay(idx)}
+              className={`rounded-2xl py-2 px-1.5 text-center transition-all duration-200 ${
+                active
+                  ? 'mp-accent-btn shadow-md scale-[1.02]'
+                  : 'mp-card-soft text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <div className="text-xs font-bold truncate">{d.shortLabel}</div>
+              <div
+                className={`text-[10px] mt-0.5 font-semibold ${
+                  active ? 'opacity-85' : scoreTextClass(d.bestWindow.peakScore)
+                }`}
+              >
+                Zirve %{d.bestWindow.peakScore}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Severe Safety Warning */}
       {hour.safetyWarnings.length > 0 && (
-        <div className="rounded-2xl border border-amber-500/40 bg-amber-950/40 p-3 text-xs text-amber-200 space-y-1">
-          <div className="flex items-center gap-2 font-semibold text-amber-300">
+        <div className="rounded-2xl border border-amber-500/40 bg-amber-950/35 p-3 text-xs text-amber-200 space-y-1">
+          <div className="flex items-center gap-2 font-bold text-amber-300">
             <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>Hava & Deniz Güvenlik Uyarısı</span>
+            <span>Kıyı & Deniz Güvenlik Uyarısı</span>
           </div>
           {hour.safetyWarnings.map((w, idx) => (
             <p key={idx} className="leading-snug opacity-90">
@@ -93,163 +136,154 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
         </div>
       )}
 
-      {/* Hero Activity Score + Best Window */}
-      <div className="mp-card p-4">
-        <div className="flex items-center justify-between gap-3">
-          {/* Gauge */}
-          <div className="relative flex items-center justify-center shrink-0">
-            <svg className="w-28 h-28 -rotate-90" viewBox="0 0 104 104">
-              <circle
-                cx="52"
-                cy="52"
-                r={radius}
-                fill="none"
-                stroke="rgba(148,163,184,0.16)"
-                strokeWidth="9"
+      {/* Hero Animated Liquid-Wave Score Card */}
+      <div className="mp-card p-4 overflow-hidden relative">
+        <div className="flex items-center gap-4">
+          {/* Animated Liquid Ocean Wave Orb */}
+          <div
+            className="relative w-28 h-28 rounded-full overflow-hidden shrink-0 border-2 flex items-center justify-center"
+            style={{
+              borderColor: `${orbColor}55`,
+              boxShadow: `0 0 28px -4px var(--orb-glow)`,
+              backgroundColor: 'rgba(6, 16, 29, 0.72)',
+            }}
+          >
+            {/* Animated Wave Fill */}
+            <div
+              className="absolute inset-x-0 bottom-0 transition-all duration-700 ease-out"
+              style={{ top: `${liquidTopPct}%` }}
+            >
+              <svg
+                className="absolute -top-3 left-0 w-[200%] h-5 wave-drift-1"
+                viewBox="0 0 200 20"
+                preserveAspectRatio="none"
+              >
+                <path
+                  d="M0 10 Q25 2 50 10 T100 10 T150 10 T200 10 L200 20 L0 20 Z"
+                  fill={orbColor}
+                  fillOpacity="0.34"
+                />
+              </svg>
+              <svg
+                className="absolute -top-2.5 left-0 w-[200%] h-5 wave-drift-2"
+                viewBox="0 0 200 20"
+                preserveAspectRatio="none"
+              >
+                <path
+                  d="M0 12 Q25 18 50 12 T100 12 T150 12 T200 12 L200 20 L0 20 Z"
+                  fill={orbColor}
+                  fillOpacity="0.22"
+                />
+              </svg>
+              <div
+                className="w-full h-full"
+                style={{
+                  background: `linear-gradient(180deg, ${orbColor}48 0%, ${orbColor}18 100%)`,
+                }}
               />
-              <circle
-                cx="52"
-                cy="52"
-                r={radius}
-                fill="none"
-                stroke={barColorHex(hour.overallScore)}
-                strokeWidth="9"
-                strokeLinecap="round"
-                strokeDasharray={circumference}
-                strokeDashoffset={dashOffset}
-                className="transition-all duration-300"
-              />
-            </svg>
-            <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <span className={`text-3xl font-bold leading-none ${scoreColorClass(hour.overallScore)}`}>
+            </div>
+
+            {/* Score Foreground */}
+            <div className="relative z-10 text-center">
+              <div className={`text-3xl font-black leading-none ${scoreTextClass(hour.overallScore)}`}>
                 {hour.overallScore}
-              </span>
-              <span className="text-[11px] font-medium text-slate-400 mt-1">
+              </div>
+              <div className="text-[11px] font-semibold text-slate-200 mt-1">
                 {hour.ratingLabel}
-              </span>
+              </div>
             </div>
           </div>
 
-          {/* Right Summary */}
-          <div className="flex-1 min-w-0 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/25">
-                {selectedHourIdx === 0
-                  ? `Şimdi (${hour.time.slice(11, 16)})`
-                  : `${formatDayShort(hour.time, baseIso)} ${hour.time.slice(11, 16)}`}
+          {/* Right: Selected Time + Best Window */}
+          <div className="flex-1 min-w-0 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="mp-accent-pill text-[11px] font-bold px-2.5 py-0.5 rounded-full">
+                {selectedDayIdx === 0 && selectedHourIdx === 0
+                  ? `Şimdi • ${hour.time.slice(11, 16)}`
+                  : `${activeDay.shortLabel} • ${hour.time.slice(11, 16)}`}
               </span>
-              {selectedHourIdx !== 0 && (
+              {(selectedDayIdx !== 0 || selectedHourIdx !== 0) && (
                 <button
-                  onClick={() => onSelectHour(0)}
-                  className="text-[11px] text-cyan-400 underline"
+                  onClick={() => {
+                    onSelectDay(0);
+                    onSelectHour(0);
+                  }}
+                  className="text-[11px] font-medium text-[var(--accent)] underline"
                 >
-                  Şimdiye dön
+                  Şimdi
                 </button>
               )}
             </div>
 
             <div className="mp-card-soft p-2.5">
-              <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Bugünün En Verimli Penceresi</span>
+              <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)] font-semibold">
+                {activeDay.shortLabel} En Verimli Pencere
               </div>
-              <div className="flex items-baseline justify-between mt-1">
-                <span className="text-base font-bold text-slate-100">
-                  {bundle.bestWindowToday.startTime} – {bundle.bestWindowToday.endTime}
+              <div className="flex items-baseline justify-between mt-0.5">
+                <span className="text-base font-extrabold text-[var(--text-primary)]">
+                  {activeDay.bestWindow.startTime} – {activeDay.bestWindow.endTime}
                 </span>
-                <span className="text-xs font-semibold text-emerald-400">
-                  Zirve %{bundle.bestWindowToday.peakScore}
+                <span className="text-xs font-bold text-emerald-400">
+                  %{activeDay.bestWindow.peakScore}
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400 truncate mt-0.5">
-                {bundle.bestWindowToday.summary}
-              </p>
+              <div className="text-[11px] text-[var(--text-secondary)] truncate mt-0.5">
+                {activeDay.bestWindow.summary}
+              </div>
             </div>
-          </div>
-        </div>
-
-        {/* Transparent "Neden bu skor?" Factor Chips */}
-        <div className="mt-3.5 pt-3 border-t border-slate-700/40">
-          <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold mb-2">
-            Skor Nedenleri
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {hour.factors.map((f, idx) => {
-              const badgeCls =
-                f.impact === 'positive'
-                  ? 'bg-emerald-500/12 text-emerald-300 border-emerald-500/25'
-                  : f.impact === 'negative'
-                  ? 'bg-rose-500/12 text-rose-300 border-rose-500/25'
-                  : 'bg-slate-700/35 text-slate-300 border-slate-600/35';
-              return (
-                <div
-                  key={idx}
-                  className={`text-[11px] px-2.5 py-1 rounded-xl border ${badgeCls}`}
-                >
-                  <span className="font-semibold">{f.label}</span>
-                  <span className="opacity-75"> • {f.detail}</span>
-                </div>
-              );
-            })}
           </div>
         </div>
       </div>
 
-      {/* Interactive 72-Hour Timeline */}
+      {/* Interactive 24-Hour Bar Chart for the Selected Day */}
       <div className="mp-card p-3.5">
         <div className="flex items-center justify-between mb-2">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-            Saatlik Aktivite Grafiği (72 Saat)
+          <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+            {activeDay.fullLabel} — Saatlik Grafik
           </h2>
-          <span className="text-[11px] text-slate-400">İncelemek için saate dokun</span>
+          <span className="text-[11px] text-[var(--text-secondary)]">Saate dokun</span>
         </div>
 
         <div className="overflow-x-auto pb-1 -mx-1 px-1">
-          <div className="flex items-end gap-1.5 min-w-max h-32 pt-5">
-            {displayHours.map((h, idx) => {
+          <div className="flex items-end gap-1.5 min-w-max h-32 pt-2">
+            {activeDay.hours.map((h, idx) => {
               const isSelected = idx === selectedHourIdx;
-              const isNewDay = idx === 0 || h.hourOfDay === 0;
-              const barH = Math.max(14, Math.round((h.overallScore / 100) * 74));
+              const barH = Math.max(12, Math.round((h.overallScore / 100) * 76));
+              const cHex = scoreColorHex(h.overallScore);
               return (
                 <button
                   key={h.time}
                   onClick={() => onSelectHour(idx)}
-                  className={`relative flex flex-col items-center justify-end w-8 rounded-lg py-1 transition-all ${
+                  className={`flex flex-col items-center justify-end w-8 rounded-xl py-1 transition-all duration-200 ${
                     isSelected
-                      ? 'bg-cyan-500/20 ring-1 ring-cyan-400'
-                      : 'hover:bg-slate-800/50'
+                      ? 'bg-white/10 ring-1 ring-[var(--accent)] scale-[1.04]'
+                      : 'hover:bg-white/5'
                   }`}
                 >
-                  {isNewDay && (
-                    <span className="absolute -top-4 left-0 text-[9px] font-bold text-cyan-300 whitespace-nowrap">
-                      {formatDayShort(h.time, baseIso)}
-                    </span>
-                  )}
                   <span
-                    className={`text-[10px] font-semibold mb-1 ${
-                      isSelected ? 'text-white' : 'text-slate-400'
+                    className={`text-[10px] font-bold mb-1 ${
+                      isSelected ? 'text-white' : 'text-[var(--text-secondary)]'
                     }`}
                   >
                     {h.overallScore}
                   </span>
                   <div
-                    className="w-4 rounded-t-md transition-all"
+                    className="w-4 rounded-t-md transition-all duration-500 ease-out"
                     style={{
                       height: `${barH}px`,
-                      backgroundColor: barColorHex(h.overallScore),
+                      background: `linear-gradient(180deg, ${cHex} 0%, ${cHex}66 100%)`,
                       opacity: isSelected ? 1 : 0.78,
                     }}
                   />
-                  {/* Golden hour / Solunar major dot */}
                   <div className="h-2 flex items-center justify-center gap-0.5 mt-0.5">
                     {h.solunarWindow === 'major' && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400" title="Solunar Majör" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
                     )}
                     {h.isGoldenHour && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-orange-400" title="Altın Saat" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-orange-400" />
                     )}
                   </div>
-                  <span className="text-[10px] text-slate-400 mt-0.5">
+                  <span className="text-[10px] text-[var(--text-secondary)] mt-0.5">
                     {String(h.hourOfDay).padStart(2, '0')}
                   </span>
                 </button>
@@ -257,220 +291,308 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
             })}
           </div>
         </div>
-        <div className="flex items-center gap-4 text-[10px] text-slate-400 mt-1.5">
-          <span className="flex items-center gap-1">
-            <span className="w-2 h-2 rounded-full bg-amber-400 inline-block" /> Solunar Majör
-          </span>
-          <span className="flex items-center gap-1">
-            <span className="w-2 h-2 rounded-full bg-orange-400 inline-block" /> Altın Saat (Şafak/Akşam)
+
+        <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)] mt-1.5 pt-1.5 border-t border-white/5">
+          <div className="flex items-center gap-3">
+            <span className="flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-amber-400 inline-block" /> Solunar Majör
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-orange-400 inline-block" /> Altın Saat
+            </span>
+          </div>
+          <span>
+            {activeDay.solunar.moonPhaseEmoji} {activeDay.solunar.moonPhaseName} (%
+            {activeDay.solunar.moonIllumination})
           </span>
         </div>
       </div>
 
-      {/* 6-Tile Live Marine & Weather Dashboard */}
-      <div className="grid grid-cols-2 gap-2.5">
-        {/* Water Temp */}
-        <div className="mp-card p-3">
-          <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-            <Thermometer className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Su Sıcaklığı {hour.waterTempEstimated ? '(Tahm.)' : '(SST)'}</span>
+      {/* Smart AI-Style "Av Planlayıcı" Card */}
+      <div className="mp-card overflow-hidden">
+        <button
+          onClick={() => setPlannerOpen((v) => !v)}
+          className="w-full p-3.5 flex items-center justify-between text-left"
+        >
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-xl mp-accent-pill flex items-center justify-center">
+              <Sparkles className="w-3.5 h-3.5" />
+            </div>
+            <div>
+              <div className="text-xs font-bold text-[var(--text-primary)]">
+                Akıllı Av Planlayıcı ({activeDay.shortLabel})
+              </div>
+              <div className="text-[11px] text-[var(--text-secondary)]">
+                {briefing.verdictTitle}
+              </div>
+            </div>
           </div>
-          <div className="text-xl font-bold mt-1">{hour.waterTempC.toFixed(1)} °C</div>
-          <div className="text-[11px] text-slate-400 mt-0.5">
-            Hava: {hour.airTempC}°C • 24s: {hour.waterTempDelta24h >= 0 ? '+' : ''}
-            {hour.waterTempDelta24h}°
-          </div>
-        </div>
+          {plannerOpen ? (
+            <ChevronUp className="w-4 h-4 text-[var(--text-secondary)]" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-[var(--text-secondary)]" />
+          )}
+        </button>
 
-        {/* Barometric Pressure */}
+        {plannerOpen && (
+          <div className="px-3.5 pb-3.5 space-y-2.5 text-xs animate-tab-in">
+            <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-bold ${verdictStyle}`}>
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>{briefing.verdictTitle} • En İyi: {briefing.bestWindowsText}</span>
+            </div>
+
+            <p className="text-slate-200 leading-relaxed">{briefing.summaryParagraph}</p>
+
+            <div className="mp-card-soft p-2.5 text-[11px] text-slate-300 leading-relaxed">
+              <span className="font-bold text-[var(--accent)]">Kıyı & Rüzgâr: </span>
+              {briefing.windAndSeaNote}
+            </div>
+
+            {briefing.avoidText && (
+              <p className="text-[11px] text-amber-300/90">• {briefing.avoidText}</p>
+            )}
+
+            {briefing.gearChecklist.length > 0 && (
+              <div className="pt-1 space-y-1">
+                <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)] font-bold">
+                  Yanına Alınacaklar Özeti
+                </div>
+                {briefing.gearChecklist.map((g, i) => (
+                  <div key={i} className="text-[11px] text-slate-200">
+                    ✓ {g}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* 6-Tile Crisp Pro Marine Telemetry Grid */}
+      <div className="grid grid-cols-2 gap-2.5">
         <div className="mp-card p-3">
-          <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+          <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
             <Gauge className="w-3.5 h-3.5 text-emerald-400" />
             <span>Barometrik Basınç</span>
           </div>
-          <div className="text-xl font-bold mt-1">{Math.round(hour.pressureHpa)} hPa</div>
-          <div className="text-[11px] text-slate-400 mt-0.5 truncate">
-            3s: {hour.pressureDelta3h >= 0 ? '+' : ''}
+          <div className="text-xl font-extrabold mt-1">{Math.round(hour.pressureHpa)} hPa</div>
+          <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 truncate">
+            Δ3s: {hour.pressureDelta3h >= 0 ? '+' : ''}
             {hour.pressureDelta3h} • {hour.pressureTrendLabel.split(' ')[0]}
           </div>
         </div>
 
-        {/* Wind & Turkish Wind Rose */}
         <div className="mp-card p-3">
-          <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-            <Wind className="w-3.5 h-3.5 text-sky-400" />
-            <span>Rüzgâr ({hour.windRoseTr})</span>
+          <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+            <Thermometer className="w-3.5 h-3.5 text-cyan-400" />
+            <span>Su Sıcaklığı {hour.waterTempEstimated ? '(Tahm.)' : '(SST)'}</span>
           </div>
-          <div className="text-xl font-bold mt-1 flex items-center gap-1.5">
-            <span>{Math.round(hour.windSpeedKmh)} km/s</span>
-            <span className="text-base text-cyan-400">{formatCompassArrow(hour.windDirDeg)}</span>
-          </div>
-          <div className="text-[11px] text-slate-400 mt-0.5">
-            Hamle: {Math.round(hour.windGustKmh)} km/s • Bulut %{hour.cloudCoverPct}
+          <div className="text-xl font-extrabold mt-1">{hour.waterTempC.toFixed(1)} °C</div>
+          <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+            Hava {hour.airTempC}°C • 24s: {hour.waterTempDelta24h >= 0 ? '+' : ''}
+            {hour.waterTempDelta24h}°
           </div>
         </div>
 
-        {/* Wave or Freshwater */}
         <div className="mp-card p-3">
-          <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+          <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+            <Wind className="w-3.5 h-3.5 text-sky-400" />
+            <span>Rüzgâr ({hour.windRoseTr})</span>
+          </div>
+          <div className="text-xl font-extrabold mt-1 flex items-center gap-2">
+            <span>{Math.round(hour.windSpeedKmh)} km/s</span>
+            <span
+              className="inline-block text-sm text-[var(--accent)] transition-transform duration-500"
+              style={{ transform: `rotate(${hour.windDirDeg + 180}deg)` }}
+            >
+              ↑
+            </span>
+          </div>
+          <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 truncate">
+            {hour.coastalWind.label} • Bulut %{hour.cloudCoverPct}
+          </div>
+        </div>
+
+        <div className="mp-card p-3">
+          <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
             <Waves className="w-3.5 h-3.5 text-blue-400" />
-            <span>{hour.isFreshwater ? 'Yağış & Bulut' : 'Dalga & Periyot'}</span>
+            <span>{hour.isFreshwater ? 'Yağış & Gökyüzü' : 'Dalga & Periyot'}</span>
           </div>
           {hour.isFreshwater ? (
             <>
-              <div className="text-xl font-bold mt-1">{hour.precipMm} mm/s</div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
+              <div className="text-xl font-extrabold mt-1">{hour.precipMm} mm/s</div>
+              <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
                 Bulutluluk %{hour.cloudCoverPct}
               </div>
             </>
           ) : (
             <>
-              <div className="text-xl font-bold mt-1">
+              <div className="text-xl font-extrabold mt-1">
                 {hour.waveHeightM !== null ? `${hour.waveHeightM.toFixed(1)} m` : '--'}
               </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
+              <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
                 Periyot: {hour.wavePeriodS !== null ? `${hour.wavePeriodS} sn` : '--'}
               </div>
             </>
           )}
         </div>
 
-        {/* Current & Sea Level */}
         <div className="mp-card p-3">
-          <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+          <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
             <Compass className="w-3.5 h-3.5 text-teal-400" />
-            <span>{hour.isFreshwater ? 'Su Durumu' : 'Akıntı & Seviye'}</span>
+            <span>{hour.isFreshwater ? 'Su Tipi' : 'Akıntı & Seviye'}</span>
           </div>
           {hour.isFreshwater ? (
             <>
-              <div className="text-lg font-bold mt-1">İç Su</div>
-              <div className="text-[11px] text-slate-400 mt-0.5">Göl / Baraj / Akarsu</div>
+              <div className="text-lg font-extrabold mt-1">İç Su</div>
+              <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">Göl / Baraj / Dere</div>
             </>
           ) : (
             <>
-              <div className="text-xl font-bold mt-1">
+              <div className="text-xl font-extrabold mt-1">
                 {hour.currentSpeedMs !== null ? `${hour.currentSpeedMs.toFixed(2)} m/s` : '--'}
               </div>
-              <div className="text-[11px] text-slate-400 mt-0.5 truncate">
+              <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 truncate">
                 {hour.seaLevelTrendLabel}
               </div>
             </>
           )}
         </div>
 
-        {/* Depth */}
         <div className="mp-card p-3">
-          <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+          <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
             <Droplets className="w-3.5 h-3.5 text-indigo-400" />
             <span>Nokta Derinliği</span>
           </div>
-          <div className="text-xl font-bold mt-1">
-            {bundle.depthM !== null ? `~${bundle.depthM} m` : 'Belirsiz'}
+          <div className="text-xl font-extrabold mt-1">
+            {bundle.depthM !== null ? `~${bundle.depthM} m` : 'Kıyı'}
           </div>
-          <div className="text-[11px] text-slate-400 mt-0.5">
-            {bundle.depthM !== null ? 'EMODnet / Mera verisi' : 'Haritadan ölçebilirsin'}
+          <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 truncate">
+            {bundle.depthM !== null ? 'EMODnet Batimetri' : 'Haritadan ölçebilirsin'}
           </div>
         </div>
       </div>
 
-      {/* Top 3 Target Fish Right Now */}
+      {/* Top 3 Shore Fish Preview */}
       {top3.length > 0 && (
         <div className="mp-card p-3.5">
           <div className="flex items-center justify-between mb-2.5">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-              Bu Saatte Öne Çıkan Türler
+            <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+              {activeDay.shortLabel} Kıyıdan Öne Çıkanlar
             </h2>
             <button
               onClick={onOpenSpeciesTab}
-              className="text-xs text-cyan-400 font-medium flex items-center gap-0.5"
+              className="text-xs text-[var(--accent)] font-semibold flex items-center gap-0.5"
             >
-              Tümünü Gör <ChevronRight className="w-3.5 h-3.5" />
+              Tümü <ChevronRight className="w-3.5 h-3.5" />
             </button>
           </div>
           <div className="space-y-2">
-            {top3.map((item, i) => (
-              <button
-                key={item.species.id}
-                onClick={() => onSelectSpeciesForAdvice(item.species.id)}
-                className="w-full mp-card-soft p-2.5 flex items-center justify-between text-left active:scale-[0.99] transition-transform"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-cyan-400">#{i + 1}</span>
-                    <span className="font-semibold text-sm text-slate-100 truncate">
-                      {item.species.nameTr}
-                    </span>
-                    {item.species.legal.minSizeCm && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-700/70 text-slate-300">
-                        ≥{item.species.legal.minSizeCm} cm
-                      </span>
-                    )}
+            {top3.map((item, i) => {
+              const rangeText =
+                item.activeWindows.length > 0
+                  ? item.activeWindows.map((w) => `${w.startHour}–${w.endHour}`).join(' • ')
+                  : 'Gün boyu dağınık';
+              return (
+                <button
+                  key={item.species.id}
+                  onClick={() => onSelectSpeciesForAdvice(item.species.id)}
+                  className="w-full mp-card-soft p-2.5 flex items-center justify-between text-left active:scale-[0.99] transition-transform"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-[var(--accent)]">#{i + 1}</span>
+                      <span className="font-bold text-sm truncate">{item.species.nameTr}</span>
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)] mt-0.5 truncate">
+                      Aktif aralık: {rangeText}
+                    </p>
                   </div>
-                  <p className="text-[11px] text-slate-400 mt-0.5 truncate">
-                    Bölge ihtimali %{item.presencePct} • Zirve saat: {item.bestHourToday.time.slice(11, 16)}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0 pl-2">
-                  <div className="text-right">
-                    <div className={`text-base font-bold ${scoreColorClass(item.score)}`}>
+                  <div className="text-right shrink-0 pl-2">
+                    <div className={`text-base font-extrabold ${scoreTextClass(item.score)}`}>
                       %{item.score}
                     </div>
-                    <div className="text-[10px] text-cyan-400">Takım →</div>
+                    <div className="text-[10px] text-[var(--accent)]">Öneri →</div>
                   </div>
-                </div>
-              </button>
-            ))}
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
 
-      {/* Solunar & Astronomy Card */}
-      <div className="mp-card p-3.5 space-y-3">
-        <div className="flex items-center justify-between">
+      {/* Collapsible Technical Details (Factors + Solunar) to keep screen airy */}
+      <div className="mp-card overflow-hidden">
+        <button
+          onClick={() => setDetailsOpen((v) => !v)}
+          className="w-full p-3.5 flex items-center justify-between text-left"
+        >
           <div className="flex items-center gap-2">
             <Moon className="w-4 h-4 text-amber-300" />
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-              Solunar & Ay Takvimi (Bugün)
-            </h2>
-          </div>
-          <span className="text-xs text-amber-300 font-medium">
-            {bundle.solunarToday.moonPhaseEmoji} {bundle.solunarToday.moonPhaseName} (%
-            {bundle.solunarToday.moonIllumination})
-          </span>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2 text-xs">
-          <div className="mp-card-soft px-3 py-2 flex items-center justify-between">
-            <span className="flex items-center gap-1.5 text-slate-400">
-              <Sunrise className="w-3.5 h-3.5 text-orange-400" /> Gün Doğumu
+            <span className="text-xs font-bold text-[var(--text-primary)]">
+              Skor Nedenleri & Solunar Takvimi ({activeDay.shortLabel})
             </span>
-            <span className="font-semibold">{formatHHMM(bundle.solunarToday.sunrise)}</span>
           </div>
-          <div className="mp-card-soft px-3 py-2 flex items-center justify-between">
-            <span className="flex items-center gap-1.5 text-slate-400">
-              <Sunset className="w-3.5 h-3.5 text-rose-400" /> Gün Batımı
-            </span>
-            <span className="font-semibold">{formatHHMM(bundle.solunarToday.sunset)}</span>
-          </div>
-        </div>
+          {detailsOpen ? (
+            <ChevronUp className="w-4 h-4 text-[var(--text-secondary)]" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-[var(--text-secondary)]" />
+          )}
+        </button>
 
-        <div className="space-y-1.5">
-          {bundle.solunarToday.periods.map((p, idx) => (
-            <div
-              key={idx}
-              className={`flex items-center justify-between px-3 py-2 rounded-xl text-xs border ${
-                p.type === 'major'
-                  ? 'bg-amber-500/10 border-amber-500/25 text-amber-200'
-                  : 'bg-slate-800/50 border-slate-700/50 text-slate-300'
-              }`}
-            >
-              <span className="font-medium">{p.label}</span>
-              <span className="font-bold">
-                {formatHHMM(p.start)} – {formatHHMM(p.end)}
-              </span>
+        {detailsOpen && (
+          <div className="px-3.5 pb-3.5 space-y-3 animate-tab-in">
+            <div className="flex flex-wrap gap-1.5">
+              {hour.factors.map((f, idx) => {
+                const badgeCls =
+                  f.impact === 'positive'
+                    ? 'bg-emerald-500/12 text-emerald-300 border-emerald-500/25'
+                    : f.impact === 'negative'
+                    ? 'bg-rose-500/12 text-rose-300 border-rose-500/25'
+                    : 'bg-slate-700/30 text-slate-300 border-slate-600/35';
+                return (
+                  <div key={idx} className={`text-[11px] px-2.5 py-1 rounded-xl border ${badgeCls}`}>
+                    <span className="font-semibold">{f.label}</span>
+                    <span className="opacity-75"> • {f.detail}</span>
+                  </div>
+                );
+              })}
             </div>
-          ))}
-        </div>
+
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div className="mp-card-soft px-3 py-2 flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-[var(--text-secondary)]">
+                  <Sunrise className="w-3.5 h-3.5 text-orange-400" /> Gün Doğumu
+                </span>
+                <span className="font-bold">{formatHHMM(activeDay.solunar.sunrise)}</span>
+              </div>
+              <div className="mp-card-soft px-3 py-2 flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-[var(--text-secondary)]">
+                  <Sunset className="w-3.5 h-3.5 text-rose-400" /> Gün Batımı
+                </span>
+                <span className="font-bold">{formatHHMM(activeDay.solunar.sunset)}</span>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              {activeDay.solunar.periods.map((p, idx) => (
+                <div
+                  key={idx}
+                  className={`flex items-center justify-between px-3 py-2 rounded-xl text-xs border ${
+                    p.type === 'major'
+                      ? 'bg-amber-500/10 border-amber-500/25 text-amber-200'
+                      : 'bg-slate-800/45 border-slate-700/45 text-slate-300'
+                  }`}
+                >
+                  <span className="font-medium">{p.label}</span>
+                  <span className="font-bold">
+                    {formatHHMM(p.start)} – {formatHHMM(p.end)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

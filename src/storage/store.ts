@@ -1,16 +1,18 @@
 import { PRESET_SPOTS } from '../data/spots.ts';
 import type { RawForecastCache } from '../engine/api.ts';
-import type { CatchEntry, Spot } from '../types/index.ts';
+import type { AppTheme, CatchEntry, Spot } from '../types/index.ts';
 
 const KEYS = {
   FAVORITES: 'merapro_favorites_v1',
   CATCHES: 'merapro_catches_v1',
   ACTIVE_SPOT: 'merapro_active_spot_v1',
-  THEME: 'merapro_theme_v1',
-  CACHE: 'merapro_forecast_cache_v1',
+  USER_PICKED_SPOT: 'merapro_user_picked_v2',
+  THEME: 'merapro_theme_v2',
+  SHOW_BOAT: 'merapro_show_boat_v2',
+  CACHE: 'merapro_forecast_cache_v2',
 } as const;
 
-export type AppTheme = 'ocean' | 'night';
+const VALID_THEMES: AppTheme[] = ['ocean', 'aegean', 'dawn', 'night'];
 
 function hasStorage(): boolean {
   return typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
@@ -32,21 +34,38 @@ function writeJson(key: string, value: unknown): void {
   try {
     window.localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    // Ignore quota errors gracefully
+    // Ignore storage quota issues gracefully
   }
 }
 
-// ---- Theme ----
+// ---- Theme (4 curated palettes) ----
 export function getSavedTheme(): AppTheme {
   const t = readJson<AppTheme>(KEYS.THEME, 'ocean');
-  return t === 'night' ? 'night' : 'ocean';
+  return VALID_THEMES.includes(t) ? t : 'ocean';
 }
 
 export function saveTheme(theme: AppTheme): void {
   writeJson(KEYS.THEME, theme);
 }
 
-// ---- Active Spot ----
+// ---- Shore-First vs Boat Toggle (Default: false = 100% Shore Fishing!) ----
+export function getShowBoatSpecies(): boolean {
+  return readJson<boolean>(KEYS.SHOW_BOAT, false);
+}
+
+export function saveShowBoatSpecies(val: boolean): void {
+  writeJson(KEYS.SHOW_BOAT, val);
+}
+
+// ---- Active Spot & Auto-GPS First Launch Flag ----
+export function hasUserPickedSpot(): boolean {
+  return readJson<boolean>(KEYS.USER_PICKED_SPOT, false);
+}
+
+export function markUserPickedSpot(): void {
+  writeJson(KEYS.USER_PICKED_SPOT, true);
+}
+
 export function getSavedActiveSpot(): Spot {
   return readJson<Spot>(KEYS.ACTIVE_SPOT, PRESET_SPOTS[0]);
 }
@@ -95,7 +114,7 @@ export function deleteCatchEntry(id: string): CatchEntry[] {
   return next;
 }
 
-// ---- Offline Forecast Cache (keeps last 6 queried locations) ----
+// ---- Offline Fallback Cache ----
 export function getCachedRawForecast(coordKey: string): RawForecastCache | null {
   const map = readJson<Record<string, RawForecastCache>>(KEYS.CACHE, {});
   return map[coordKey] ?? null;
@@ -104,16 +123,15 @@ export function getCachedRawForecast(coordKey: string): RawForecastCache | null 
 export function saveCachedRawForecast(coordKey: string, data: RawForecastCache): void {
   const map = readJson<Record<string, RawForecastCache>>(KEYS.CACHE, {});
   map[coordKey] = data;
-  // Prune to 6 most recent spots so localStorage stays lean
   const entries = Object.entries(map).sort((a, b) => b[1].fetchedAt - a[1].fetchedAt);
   const pruned: Record<string, RawForecastCache> = {};
-  for (const [k, v] of entries.slice(0, 6)) {
+  for (const [k, v] of entries.slice(0, 5)) {
     pruned[k] = v;
   }
   writeJson(KEYS.CACHE, pruned);
 }
 
-// ---- Friend Share / Backup (WhatsApp JSON Export & Import) ----
+// ---- Serverless Friend Share (WhatsApp JSON Export & Import) ----
 export interface MeraProBackup {
   app: 'MeraPro';
   version: 1;
@@ -140,7 +158,10 @@ export function mergeBackupJson(jsonText: string): {
   catches: CatchEntry[];
 } {
   const parsed = JSON.parse(jsonText) as Partial<MeraProBackup>;
-  if (parsed.app !== 'MeraPro' || (!Array.isArray(parsed.favorites) && !Array.isArray(parsed.catches))) {
+  if (
+    parsed.app !== 'MeraPro' ||
+    (!Array.isArray(parsed.favorites) && !Array.isArray(parsed.catches))
+  ) {
     throw new Error('Geçersiz MeraPro yedek dosyası.');
   }
 
@@ -168,7 +189,6 @@ export function mergeBackupJson(jsonText: string): {
   };
 }
 
-// ---- Personal Analytics Summary ----
 export interface CatchInsights {
   totalTrips: number;
   successfulTrips: number;

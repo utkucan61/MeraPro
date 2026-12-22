@@ -1,11 +1,25 @@
 import React, { useState } from 'react';
-import { Ban, CheckCircle2, ChevronRight, Clock, ShieldAlert } from 'lucide-react';
+import {
+  AlertTriangle,
+  Ban,
+  CheckCircle2,
+  ChevronRight,
+  Clock,
+  ShieldAlert,
+  X,
+} from 'lucide-react';
 import { BASIN_LABELS } from '../engine/basin.ts';
-import type { ForecastBundle } from '../types/index.ts';
+import type { DayGroup, ForecastBundle, SpeciesPrediction } from '../types/index.ts';
 
 interface SpeciesTabProps {
   bundle: ForecastBundle;
+  activeDay: DayGroup;
+  selectedDayIdx: number;
   selectedHourIdx: number;
+  speciesRanking: SpeciesPrediction[];
+  showBoatSpecies: boolean;
+  onToggleBoatSpecies: () => void;
+  onSelectDay: (dayIdx: number) => void;
   onSelectSpeciesForAdvice: (speciesId: string) => void;
 }
 
@@ -18,56 +32,95 @@ function scoreBadgeStyle(score: number): string {
   return 'bg-slate-700/40 text-slate-300 border-slate-600/40';
 }
 
+function barHex(score: number): string {
+  if (score >= 76) return '#34d399';
+  if (score >= 58) return '#22d3ee';
+  if (score >= 42) return '#fbbf24';
+  return '#f87171';
+}
+
 export const SpeciesTab: React.FC<SpeciesTabProps> = ({
   bundle,
+  activeDay,
+  selectedDayIdx,
   selectedHourIdx,
+  speciesRanking,
+  showBoatSpecies,
+  onToggleBoatSpecies,
+  onSelectDay,
   onSelectSpeciesForAdvice,
 }) => {
   const [filter, setFilter] = useState<FilterMode>('all');
-  const hour = bundle.hours[selectedHourIdx] ?? bundle.hours[0];
+  const [detailSpecies, setDetailSpecies] = useState<SpeciesPrediction | null>(null);
 
-  const list = bundle.speciesRanking.filter((item) => {
+  const hour = activeDay.hours[selectedHourIdx] ?? activeDay.hours[0];
+
+  const list = speciesRanking.filter((item) => {
     if (filter === 'open_only' && item.isClosedToday) return false;
-    if (filter === 'high_only' && (item.isClosedToday || item.score < 58)) return false;
+    if (filter === 'high_only' && (item.isClosedToday || item.dayPeakScore < 60)) return false;
     return true;
   });
 
   return (
-    <div className="space-y-3 pb-6">
-      {/* Context Summary Header */}
-      <div className="mp-card p-3.5">
-        <div className="flex items-center justify-between">
+    <div className="space-y-3.5 pb-6">
+      {/* Compact Day Switcher */}
+      <div className="grid grid-cols-4 gap-1.5">
+        {bundle.days.map((d, idx) => (
+          <button
+            key={d.dateStr}
+            onClick={() => onSelectDay(idx)}
+            className={`py-2 rounded-2xl text-xs font-bold transition-all ${
+              idx === selectedDayIdx
+                ? 'mp-accent-btn'
+                : 'mp-card-soft text-[var(--text-secondary)]'
+            }`}
+          >
+            {d.shortLabel}
+          </button>
+        ))}
+      </div>
+
+      {/* Header & Shore Mode Bar */}
+      <div className="mp-card p-3.5 space-y-2.5">
+        <div className="flex items-start justify-between gap-2">
           <div>
-            <h2 className="text-sm font-bold text-slate-100">
-              Bu Bölgede Hangi Balık Daha Aktif?
+            <h2 className="text-sm font-bold">
+              {showBoatSpecies ? 'Kıyı & Tekne Türleri' : 'Kıyıdan Aktif Balıklar'}
             </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
-              {BASIN_LABELS[bundle.basin]} • Su {hour?.waterTempC.toFixed(1)}°C
-              {bundle.depthM !== null ? ` • ~${bundle.depthM} m` : ''} • Saat{' '}
-              {hour?.time.slice(11, 16)}
+            <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+              {BASIN_LABELS[bundle.basin]} • {activeDay.shortLabel} {hour?.time.slice(11, 16)} • Su{' '}
+              {hour?.waterTempC.toFixed(1)}°C
             </p>
           </div>
-          <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-cyan-500/15 text-cyan-300">
-            {list.length} Tür
-          </span>
+          {!bundle.isFreshwater && (
+            <button
+              onClick={onToggleBoatSpecies}
+              className={`text-[10px] px-2.5 py-1 rounded-xl border font-semibold shrink-0 ${
+                showBoatSpecies
+                  ? 'mp-accent-pill'
+                  : 'bg-slate-800/70 text-slate-300 border-slate-700'
+              }`}
+            >
+              {showBoatSpecies ? 'Tekne: Açık' : 'Sadece Kıyı'}
+            </button>
+          )}
         </div>
 
-        {/* Filter Chips */}
-        <div className="flex gap-2 mt-3">
+        <div className="flex gap-1.5">
           {(
             [
-              ['all', 'Tümü'],
+              ['all', `Tümü (${speciesRanking.length})`],
               ['open_only', 'Avı Serbest'],
-              ['high_only', 'Yüksek (%58+)'],
+              ['high_only', 'Yüksek (%60+)'],
             ] as const
           ).map(([id, label]) => (
             <button
               key={id}
               onClick={() => setFilter(id)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-colors ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
                 filter === id
-                  ? 'bg-cyan-500 text-slate-950 font-semibold'
-                  : 'bg-slate-800/70 text-slate-300 border border-slate-700/60'
+                  ? 'mp-accent-btn'
+                  : 'mp-card-soft text-[var(--text-secondary)]'
               }`}
             >
               {label}
@@ -76,141 +129,215 @@ export const SpeciesTab: React.FC<SpeciesTabProps> = ({
         </div>
       </div>
 
-      {/* Ranked Species Cards */}
+      {/* Ranked Fish Cards — Tap Card to Open 24h Species Activity Modal */}
       {list.length === 0 ? (
-        <div className="mp-card p-6 text-center text-sm text-slate-400">
-          Bu filtrede tür bulunamadı. “Tümü” seçeneğini açarak tüm bölgesel türleri görebilirsin.
+        <div className="mp-card p-6 text-center text-sm text-[var(--text-secondary)]">
+          Bu filtrede tür bulunamadı. “Tümü” sekmesine dokunabilirsin.
         </div>
       ) : (
         <div className="space-y-2.5">
-          {list.map((item, idx) => (
-            <div
-              key={item.species.id}
-              className={`mp-card p-3.5 space-y-2.5 ${
-                item.isClosedToday ? 'border-rose-500/45 bg-rose-950/20' : ''
-              }`}
-            >
-              {/* Title + Score Row */}
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-xs font-bold text-slate-400">#{idx + 1}</span>
-                    <h3 className="text-base font-bold text-slate-100">
-                      {item.species.nameTr}
-                    </h3>
-                    {item.personalAdjustment !== 0 && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 border border-violet-500/30">
-                        Günlük {item.personalAdjustment > 0 ? '+' : ''}
-                        {item.personalAdjustment}
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-slate-400 italic">
-                    {item.species.latinName} • İdeal su: {item.species.tempRangeC[1]}–
-                    {item.species.tempRangeC[2]}°C
-                  </p>
-                </div>
-
-                <div
-                  className={`px-3 py-1.5 rounded-xl border text-center shrink-0 ${scoreBadgeStyle(
-                    item.score
-                  )}`}
-                >
-                  <div className="text-lg font-extrabold leading-none">%{item.score}</div>
-                  <div className="text-[9px] opacity-80 mt-0.5">Aktivite</div>
-                </div>
-              </div>
-
-              {/* Presence Probability Bar + Best Hour */}
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <div className="mp-card-soft px-2.5 py-1.5">
-                  <div className="flex items-center justify-between text-[11px] text-slate-400">
-                    <span>Bölge/Mevsim İhtimali</span>
-                    <span className="font-semibold text-slate-200">%{item.presencePct}</span>
-                  </div>
-                  <div className="h-1.5 bg-slate-800 rounded-full overflow-hidden mt-1">
-                    <div
-                      className="h-full bg-cyan-400 rounded-full"
-                      style={{ width: `${item.presencePct}%` }}
-                    />
-                  </div>
-                </div>
-                <div className="mp-card-soft px-2.5 py-1.5 flex items-center justify-between">
-                  <span className="text-[11px] text-slate-400 flex items-center gap-1">
-                    <Clock className="w-3 h-3 text-amber-400" /> En İyi Saat
-                  </span>
-                  <span className="font-semibold text-amber-300">
-                    {item.bestHourToday.time.slice(11, 16)} (%{item.bestHourToday.score})
-                  </span>
-                </div>
-              </div>
-
-              {/* Legal 6/2 Badge */}
-              {item.isClosedToday ? (
-                <div className="flex items-start gap-2 rounded-xl bg-rose-500/15 border border-rose-500/35 px-3 py-2 text-xs text-rose-200">
-                  <Ban className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                  <div>
-                    <span className="font-bold text-rose-300">6/2 TEBLİĞ AV YASAĞI: </span>
-                    <span>{item.closedReason}</span>
-                  </div>
-                </div>
-              ) : (
-                <div className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-xl bg-slate-800/60 text-slate-300">
-                  <span className="flex items-center gap-1.5">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>
-                      {item.species.legal.minSizeCm
-                        ? `Yasal min: ${item.species.legal.minSizeCm} cm`
-                        : item.species.legal.vicdaniMinCm
-                        ? `Vicdani min: ${item.species.legal.vicdaniMinCm} cm`
-                        : 'Özel boy sınırı yok'}
-                    </span>
-                  </span>
-                  <span className="text-slate-400">{item.species.legal.dailyLimitText}</span>
-                </div>
-              )}
-
-              {/* Short Reasons */}
-              {item.reasons.length > 0 && (
-                <div className="flex flex-wrap gap-1">
-                  {item.reasons.slice(0, 3).map((r, rIdx) => (
-                    <span
-                      key={rIdx}
-                      className={`text-[10px] px-2 py-0.5 rounded-lg border ${
-                        r.impact === 'positive'
-                          ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20'
-                          : r.impact === 'negative'
-                          ? 'bg-rose-500/10 text-rose-300 border-rose-500/20'
-                          : 'bg-slate-700/30 text-slate-300 border-slate-600/30'
-                      }`}
-                    >
-                      {r.label}
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              {/* CTA to Dynamic Rig & Bait Advisor */}
-              <button
-                onClick={() => onSelectSpeciesForAdvice(item.species.id)}
-                className="w-full py-2 px-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-xs font-semibold flex items-center justify-between"
+          {list.map((item, idx) => {
+            const windowsStr =
+              item.activeWindows.length > 0
+                ? item.activeWindows.map((w) => `${w.startHour}–${w.endHour}`).join(' • ')
+                : 'Gün boyu düşük/dağınık';
+            return (
+              <div
+                key={item.species.id}
+                onClick={() => setDetailSpecies(item)}
+                className={`mp-card p-3.5 space-y-2.5 cursor-pointer active:scale-[0.99] transition-transform ${
+                  item.isClosedToday ? 'border-rose-500/45 bg-rose-950/20' : ''
+                }`}
               >
-                <span>Takım Özellikleri & Yem Önerisini Aç</span>
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-          ))}
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-bold text-[var(--accent)]">#{idx + 1}</span>
+                      <h3 className="text-base font-bold">{item.species.nameTr}</h3>
+                      {item.species.boatPrimary && (
+                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-700/70 text-slate-300">
+                          Tekne/Açık
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)] italic">
+                      {item.species.latinName} • İdeal su: {item.species.tempRangeC[1]}–
+                      {item.species.tempRangeC[2]}°C
+                    </p>
+                  </div>
+
+                  <div
+                    className={`px-3 py-1.5 rounded-xl border text-center shrink-0 ${scoreBadgeStyle(
+                      item.score
+                    )}`}
+                  >
+                    <div className="text-lg font-extrabold leading-none">%{item.score}</div>
+                    <div className="text-[9px] opacity-80 mt-0.5">Şu Saat</div>
+                  </div>
+                </div>
+
+                {/* Active Time Range Row */}
+                <div className="mp-card-soft px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                  <span className="flex items-center gap-1.5 text-[var(--text-secondary)] shrink-0">
+                    <Clock className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Aktif Saatler</span>
+                  </span>
+                  <span className="font-bold text-amber-300 truncate">{windowsStr}</span>
+                </div>
+
+                {/* Caution note (e.g. İskorpit venomous spines) */}
+                {item.species.cautionNote && (
+                  <div className="flex items-center gap-1.5 text-[11px] text-amber-300 bg-amber-950/40 border border-amber-500/30 rounded-xl px-2.5 py-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Zehirli diken uyarısı — çıplak elle tutma!</span>
+                  </div>
+                )}
+
+                {/* Legal 6/2 Badge */}
+                {item.isClosedToday ? (
+                  <div className="flex items-start gap-2 rounded-xl bg-rose-500/15 border border-rose-500/35 px-3 py-2 text-xs text-rose-200">
+                    <Ban className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-bold text-rose-300">AV YASAĞI: </span>
+                      <span>{item.closedReason}</span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)] px-1">
+                    <span className="flex items-center gap-1 text-emerald-300/90">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      {item.species.legal.minSizeCm
+                        ? `Min ${item.species.legal.minSizeCm} cm`
+                        : item.species.legal.vicdaniMinCm
+                        ? `Önerilen ${item.species.legal.vicdaniMinCm} cm`
+                        : 'Özel boy yok'}
+                    </span>
+                    <span className="text-[var(--accent)] font-semibold flex items-center gap-0.5">
+                      24s Grafik & Takım <ChevronRight className="w-3.5 h-3.5" />
+                    </span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 
-      {/* Legal Disclaimer Footer */}
-      <div className="flex items-start gap-2 text-[11px] text-slate-400 px-1 pt-1">
-        <ShieldAlert className="w-4 h-4 shrink-0 text-slate-500 mt-0.5" />
+      {/* Legal Footer */}
+      <div className="flex items-start gap-2 text-[11px] text-[var(--text-secondary)] px-1">
+        <ShieldAlert className="w-4 h-4 shrink-0 opacity-60 mt-0.5" />
         <p>
-          Yasal sınırlar Tarım ve Orman Bakanlığı 6/2 Numaralı Amatör Balıkçılık Tebliği
-          esas alınarak hazırlanmıştır. İl bazlı iç su yasaklarını av öncesi doğrulayınız.
+          Yasal boy ve dönem yasakları Tarım ve Orman Bakanlığı 6/2 Numaralı Amatör Balıkçılık
+          Tebliği'ne göre düzenlenmiştir.
         </p>
       </div>
+
+      {/* 24-Hour Per-Fish Activity Modal */}
+      {detailSpecies && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end justify-center p-2.5"
+          onClick={() => setDetailSpecies(null)}
+        >
+          <div
+            className="w-full max-w-xl mp-card p-4 space-y-3.5 animate-modal-up max-h-[85vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-lg font-extrabold">{detailSpecies.species.nameTr}</h3>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  {activeDay.fullLabel} • Saatlik Kıyı Aktivitesi
+                </p>
+              </div>
+              <button
+                onClick={() => setDetailSpecies(null)}
+                className="p-2 rounded-xl mp-card-soft text-[var(--text-secondary)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Active Ranges Summary */}
+            <div className="mp-card-soft p-3 flex items-center justify-between text-xs">
+              <span className="text-[var(--text-secondary)]">En Verimli Saat Aralığı</span>
+              <span className="font-bold text-amber-300">
+                {detailSpecies.activeWindows.length > 0
+                  ? detailSpecies.activeWindows
+                      .map((w) => `${w.startHour}–${w.endHour}`)
+                      .join(' • ')
+                  : 'Düşük aktivite'}
+              </span>
+            </div>
+
+            {/* Per-Species 24h Bar Chart */}
+            <div className="overflow-x-auto pb-1">
+              <div className="flex items-end gap-1.5 min-w-max h-32 pt-2">
+                {detailSpecies.hourlyScores.map((hs) => {
+                  const barH = Math.max(10, Math.round((hs.score / 100) * 80));
+                  const c = barHex(hs.score);
+                  return (
+                    <div key={hs.time} className="flex flex-col items-center justify-end w-7">
+                      <span className="text-[9px] font-bold text-[var(--text-secondary)] mb-1">
+                        {hs.score}
+                      </span>
+                      <div
+                        className="w-4 rounded-t-md"
+                        style={{
+                          height: `${barH}px`,
+                          background: `linear-gradient(180deg, ${c} 0%, ${c}55 100%)`,
+                        }}
+                      />
+                      <span className="text-[9px] text-[var(--text-secondary)] mt-1">
+                        {String(hs.hourOfDay).padStart(2, '0')}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Why Factors */}
+            <div className="flex flex-wrap gap-1.5">
+              {detailSpecies.reasons.map((r, i) => (
+                <span
+                  key={i}
+                  className={`text-[11px] px-2.5 py-1 rounded-xl border ${
+                    r.impact === 'positive'
+                      ? 'bg-emerald-500/12 text-emerald-300 border-emerald-500/25'
+                      : r.impact === 'negative'
+                      ? 'bg-rose-500/12 text-rose-300 border-rose-500/25'
+                      : 'bg-slate-700/35 text-slate-300 border-slate-600/35'
+                  }`}
+                >
+                  {r.label} • {r.detail}
+                </span>
+              ))}
+            </div>
+
+            {detailSpecies.species.cautionNote && (
+              <div className="rounded-xl bg-amber-950/50 border border-amber-500/40 p-2.5 text-xs text-amber-200">
+                {detailSpecies.species.cautionNote}
+              </div>
+            )}
+
+            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+              {detailSpecies.species.shortBehaviorNote} ({detailSpecies.species.legal.sourceNote})
+            </p>
+
+            <button
+              onClick={() => {
+                const id = detailSpecies.species.id;
+                setDetailSpecies(null);
+                onSelectSpeciesForAdvice(id);
+              }}
+              className="w-full py-3 rounded-2xl mp-accent-btn text-sm flex items-center justify-center gap-1.5"
+            >
+              <span>Takım Özellikleri & Yem Önerisini Aç</span>
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
