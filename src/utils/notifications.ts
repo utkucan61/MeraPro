@@ -12,6 +12,12 @@ export async function scheduleFishingReminder(opts: {
 }): Promise<{ ok: boolean; message: string }> {
   const [y, m, d] = opts.dateStr.split('-').map(Number);
   const [sh, sm] = opts.windowStartHHMM.split(':').map(Number);
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d) || !Number.isFinite(sh)) {
+    return {
+      ok: false,
+      message: 'Bu gün için geçerli bir saat aralığı bulunamadı.',
+    };
+  }
   const windowStart = new Date(y, m - 1, d, sh, sm || 0, 0);
   // Remind 30 minutes before the best window starts
   const notifyAt = new Date(windowStart.getTime() - 30 * 60000);

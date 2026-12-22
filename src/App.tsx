@@ -6,7 +6,10 @@ import { StatusBar, Style } from '@capacitor/status-bar';
 import {
   Activity,
   BookOpen,
+  CheckCircle2,
   ChevronDown,
+  Download,
+  ExternalLink,
   Fish,
   HelpCircle,
   Loader2,
@@ -14,6 +17,7 @@ import {
   MapPin,
   Palette,
   RefreshCw,
+  Sparkles,
   WifiOff,
   Wrench,
   X,
@@ -48,6 +52,12 @@ import {
   saveTheme,
 } from './storage/store.ts';
 import { triggerHaptic } from './utils/haptics.ts';
+import {
+  applyLiveOtaUpdate,
+  checkForAppUpdate,
+  CURRENT_APP_VERSION,
+  type UpdateCheckResult,
+} from './utils/updater.ts';
 import type { AppTheme, CatchEntry, ForecastBundle, Spot } from './types/index.ts';
 
 // Code-split MapLibre (~800KB) so the initial Tahmin screen opens significantly faster!
@@ -81,6 +91,13 @@ export default function App() {
   const [theme, setTheme] = useState<AppTheme>(() => getSavedTheme());
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [helpModalOpen, setHelpModalOpen] = useState(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateDownloading, setUpdateDownloading] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState(0);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [updateApplyMsg, setUpdateApplyMsg] = useState<string | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [showBoatSpecies, setShowBoatSpecies] = useState<boolean>(() => getShowBoatSpecies());
 
   const [activeSpot, setActiveSpot] = useState<Spot>(() => getSavedActiveSpot());
@@ -194,11 +211,49 @@ export default function App() {
     };
   }, []);
 
+  // Silent background check for new MeraPro updates 2.5s after app opens (zero launch lag!)
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      checkForAppUpdate()
+        .then((res) => {
+          if (res.status === 'update_available' || res.status === 'native_apk_required') {
+            setUpdateResult(res);
+          }
+        })
+        .catch(() => {});
+    }, 2500);
+    return () => clearTimeout(timer);
+  }, []);
+
+  const handleCheckUpdates = useCallback(async () => {
+    triggerHaptic('light');
+    setUpdateChecking(true);
+    setUpdateApplyMsg(null);
+    const res = await checkForAppUpdate();
+    setUpdateResult(res);
+    setUpdateChecking(false);
+  }, []);
+
+  const handleApplyLiveUpdate = useCallback(async () => {
+    if (!updateResult?.manifest) return;
+    triggerHaptic('medium');
+    setUpdateDownloading(true);
+    setUpdateProgress(5);
+    setUpdateApplyMsg(null);
+    const res = await applyLiveOtaUpdate(updateResult.manifest, (pct) => setUpdateProgress(pct));
+    setUpdateApplyMsg(res.message);
+    if (!res.ok) {
+      setUpdateDownloading(false);
+    }
+  }, [updateResult]);
+
   // Android Hardware / Gesture Back button handler (closes overlays cleanly before switching tab)
   useEffect(() => {
     let removeListener: (() => void) | undefined;
     CapApp.addListener('backButton', () => {
-      if (helpModalOpen) {
+      if (updateModalOpen) {
+        setUpdateModalOpen(false);
+      } else if (helpModalOpen) {
         setHelpModalOpen(false);
       } else if (themeMenuOpen) {
         setThemeMenuOpen(false);
@@ -221,7 +276,7 @@ export default function App() {
     return () => {
       if (removeListener) removeListener();
     };
-  }, [helpModalOpen, themeMenuOpen, locationModalOpen, speciesModalOpen, tab]);
+  }, [updateModalOpen, helpModalOpen, themeMenuOpen, locationModalOpen, speciesModalOpen, tab]);
 
   // Upgrade any old raw coordinate spot name ("Konum (41.xxx...)") into exact Turkish District
   useEffect(() => {
@@ -242,6 +297,10 @@ export default function App() {
     const instant = getInstantCachedBundle(spot);
     if (instant) {
       setBundle(instant);
+      setSelectedDayIdx(0);
+      setSelectedHourIdx(0);
+    } else {
+      setBundle((prev) => (prev && prev.spot.id === spot.id ? prev : null));
     }
     setLoading(true);
     setError(null);
@@ -459,8 +518,27 @@ export default function App() {
             </div>
           </button>
 
-          {/* Mini Guide (?) + Theme Palette + Live Refresh */}
-          <div className="flex items-center gap-1.5 shrink-0 relative">
+          {/* Update Checker + Mini Guide (?) + Theme Palette + Live Refresh */}
+          <div className="flex items-center gap-1 shrink-0 relative">
+            <button
+              onClick={() => {
+                triggerHaptic('light');
+                setThemeMenuOpen(false);
+                setUpdateModalOpen(true);
+                if (!updateResult) {
+                  handleCheckUpdates();
+                }
+              }}
+              className="relative p-2 rounded-xl mp-card-soft text-emerald-300 active:scale-90 transition-transform"
+              aria-label="Güncellemeyi Kontrol Et"
+              title="Güncellemeyi Kontrol Et"
+            >
+              <Download className="w-4 h-4" />
+              {(updateResult?.status === 'update_available' ||
+                updateResult?.status === 'native_apk_required') && (
+                <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border border-[#061326] pulse-live" />
+              )}
+            </button>
             <button
               onClick={() => {
                 triggerHaptic('light');
@@ -532,6 +610,33 @@ export default function App() {
             <span>{gpsInitStatus}</span>
           </div>
         )}
+
+        {!updateBannerDismissed &&
+          (updateResult?.status === 'update_available' ||
+            updateResult?.status === 'native_apk_required') &&
+          updateResult.manifest && (
+            <div className="max-w-xl mx-auto mt-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-xs">
+              <button
+                onClick={() => {
+                  triggerHaptic('medium');
+                  setUpdateModalOpen(true);
+                }}
+                className="flex items-center gap-1.5 text-emerald-200 font-bold truncate flex-1 text-left"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                <span className="truncate">
+                  Yeni güncelleme hazır (v{updateResult.manifest.version}) — Güncelle →
+                </span>
+              </button>
+              <button
+                onClick={() => setUpdateBannerDismissed(true)}
+                className="text-emerald-200/70 p-0.5 shrink-0"
+                aria-label="Kapat"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
       </header>
 
       {/* Main Content (Swipe left/right between screens smoothly) */}
@@ -794,12 +899,149 @@ export default function App() {
                 </div>
               </div>
 
-              <button
-                onClick={() => setHelpModalOpen(false)}
-                className="w-full py-2.5 rounded-xl mp-accent-btn text-xs"
-              >
-                Anladım, Kapat
-              </button>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => {
+                    setHelpModalOpen(false);
+                    setUpdateModalOpen(true);
+                    handleCheckUpdates();
+                  }}
+                  className="flex-1 py-2.5 rounded-xl mp-card-soft text-emerald-300 font-bold text-xs flex items-center justify-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" /> Güncelleme (v{CURRENT_APP_VERSION})
+                </button>
+                <button
+                  onClick={() => setHelpModalOpen(false)}
+                  className="flex-1 py-2.5 rounded-xl mp-accent-btn text-xs"
+                >
+                  Anladım, Kapat
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* In-App Live OTA Update Modal ("Güncellemeyi Kontrol Et" -> 2s update without reinstalling APK!) */}
+      {updateModalOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[100] bg-black/80 flex items-end sm:items-center justify-center p-3 safe-bottom"
+            onClick={() => !updateDownloading && setUpdateModalOpen(false)}
+          >
+            <div
+              className="w-full max-w-xl mp-card p-4 space-y-3.5 animate-modal-up"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-black text-emerald-300 flex items-center gap-1.5">
+                    <Download className="w-4 h-4" /> MeraPro Canlı Güncelleme
+                  </h3>
+                  <p className="text-[11px] text-[var(--text-secondary)]">
+                    Mevcut Sürüm: <strong className="text-white">v{CURRENT_APP_VERSION}</strong> • Kayıtların silinmez
+                  </p>
+                </div>
+                {!updateDownloading && (
+                  <button
+                    onClick={() => setUpdateModalOpen(false)}
+                    className="p-2 rounded-xl mp-card-soft text-[var(--text-secondary)]"
+                    aria-label="Kapat"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              {updateChecking ? (
+                <div className="mp-card-soft p-4 flex items-center justify-center gap-2.5 text-xs text-[var(--accent)]">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span className="font-bold">Yeni sürüm kontrol ediliyor...</span>
+                </div>
+              ) : updateResult ? (
+                <div className="mp-card-soft p-3.5 space-y-2.5 text-xs">
+                  {updateResult.status === 'up_to_date' && (
+                    <div className="flex items-center gap-2 text-emerald-300 font-bold">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>{updateResult.message}</span>
+                    </div>
+                  )}
+
+                  {(updateResult.status === 'update_available' ||
+                    updateResult.status === 'native_apk_required') &&
+                    updateResult.manifest && (
+                      <>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-black text-sm text-emerald-300">
+                            Yeni Sürüm: v{updateResult.manifest.version}
+                          </span>
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 font-bold">
+                            {updateResult.status === 'update_available' ? 'Anlık Güncelleme' : 'APK Güncelleme'}
+                          </span>
+                        </div>
+                        <p className="text-[var(--text-primary)] leading-relaxed bg-black/25 rounded-xl p-2.5 text-[11px]">
+                          {updateResult.manifest.notes}
+                        </p>
+
+                        {updateDownloading && (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] font-bold text-[var(--accent)]">
+                              <span>İndiriliyor & uygulanıyor...</span>
+                              <span>%{updateProgress}</span>
+                            </div>
+                            <div className="w-full h-2.5 rounded-full bg-black/40 overflow-hidden">
+                              <div
+                                className="h-full rounded-full mp-accent-btn transition-[width] duration-200"
+                                style={{ width: `${Math.max(8, updateProgress)}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {updateResult.status === 'update_available' && !updateDownloading && (
+                          <button
+                            onClick={handleApplyLiveUpdate}
+                            className="w-full py-3 rounded-xl bg-emerald-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform"
+                          >
+                            <Sparkles className="w-4 h-4" /> Şimdi Güncelle (2 sn — Silmeden!)
+                          </button>
+                        )}
+
+                        <a
+                          href={updateResult.manifest.apkUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="w-full py-2.5 rounded-xl mp-card-soft border border-white/15 text-[var(--accent)] font-bold text-xs flex items-center justify-center gap-1.5"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          {updateResult.status === 'native_apk_required'
+                            ? 'Yeni APK Dosyasını İndir'
+                            : 'Alternatif: Tam APK İndir'}
+                        </a>
+                      </>
+                    )}
+
+                  {updateResult.status === 'error' && (
+                    <p className="text-amber-200 leading-relaxed">{updateResult.message}</p>
+                  )}
+
+                  {updateApplyMsg && (
+                    <p className="text-[11px] text-cyan-200 font-semibold">{updateApplyMsg}</p>
+                  )}
+                </div>
+              ) : null}
+
+              {!updateDownloading && (
+                <button
+                  onClick={handleCheckUpdates}
+                  disabled={updateChecking}
+                  className="w-full py-2.5 rounded-xl mp-accent-btn text-xs flex items-center justify-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${updateChecking ? 'animate-spin' : ''}`} />
+                  Güncellemeyi Kontrol Et
+                </button>
+              )}
             </div>
           </div>,
           document.body

@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Token = "",
     [string]$RepoName = "MeraPro",
     [switch]$Public
@@ -46,6 +46,18 @@ try {
     $repo = Invoke-RestMethod -Uri "https://api.github.com/repos/$owner/$RepoName" -Headers $headers -Method Get
     $repoExists = $true
     Write-Host "      Mevcut depo bulundu: $($repo.html_url)" -ForegroundColor Green
+    if ($repo.private -eq $true) {
+        Write-Host ""
+        Write-Host "  [NOT] Depo su an GIZLI (Private)." -ForegroundColor Yellow
+        Write-Host "  Uygulama ici 'Guncellemeyi Kontrol Et' (2 sn'de canli guncelleme) icin" -ForegroundColor Gray
+        Write-Host "  deponun Public olmasi gerekir (depoda hicbir sifren/verin yok)." -ForegroundColor Gray
+        $makePub = Read-Host "  Depo simdi otomatik Public yapilsin mi? (E/H)"
+        if ($makePub -match "^[EeYy]") {
+            $visBody = @{ private = $false } | ConvertTo-Json
+            $repo = Invoke-RestMethod -Uri "https://api.github.com/repos/$owner/$RepoName" -Headers $headers -Method Patch -Body $visBody -ContentType "application/json; charset=utf-8"
+            Write-Host "      Depo Public yapildi — canli uygulama ici guncellemeler aktif!" -ForegroundColor Green
+        }
+    }
 } catch {
     $isPrivate = -not $Public.IsPresent
     $createBody = @{
@@ -118,7 +130,7 @@ $treeBody = @{
 $newTree = Invoke-RestMethod -Uri "https://api.github.com/repos/$owner/$RepoName/git/trees" -Headers $headers -Method Post -Body $treeBody -ContentType "application/json; charset=utf-8"
 
 $commitBody = @{
-    message = "MeraPro v4.3 Pro - 60fps akicilik (fixed-bg ve blur kaldirildi), derinlik bazli gercekci harita balik kusaklari ve sifir titreme"
+    message = "MeraPro v4.4 Final - Uygulama ici 2 sn canli OTA guncelleme (Guncellemeyi Kontrol Et), 60fps akicilik & derinlik gercekciligi"
     tree    = $newTree.sha
     parents = @($headSha)
 } | ConvertTo-Json

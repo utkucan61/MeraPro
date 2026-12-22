@@ -39,6 +39,32 @@ jobs:
       - name: Build web bundle (Vite)
         run: npm run build
 
+      - name: Package OTA Live Web Update Bundle (2-second in-app updates)
+        run: |
+          command -v zip >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq zip)
+          (cd dist && zip -qr ../merapro-web-bundle.zip .)
+          ls -lh merapro-web-bundle.zip
+          COMMIT_MSG=$(git log -1 --pretty=%s | tr -d '\r\n')
+          export COMMIT_MSG
+          node -e '
+            const fs = require("fs");
+            const buildNumber = Number(process.env.GITHUB_RUN_NUMBER || 1);
+            const version = `1.0.${buildNumber}`;
+            const tag = `v${version}`;
+            const repo = process.env.GITHUB_REPOSITORY;
+            const manifest = {
+              version,
+              buildNumber,
+              minNativeSchema: 1,
+              bundleUrl: `https://github.com/${repo}/releases/download/${tag}/merapro-web-bundle.zip`,
+              apkUrl: `https://github.com/${repo}/releases/download/${tag}/MeraPro-latest.apk`,
+              notes: process.env.COMMIT_MSG || "MeraPro guncellemesi ve iyilestirmeler",
+              releasedAt: new Date().toISOString(),
+            };
+            fs.writeFileSync("merapro-update.json", JSON.stringify(manifest, null, 2));
+          '
+          cat merapro-update.json
+
       - name: Add Capacitor Android platform
         run: npx cap add android
 
@@ -117,7 +143,7 @@ jobs:
             MeraPro-latest.apk
           retention-days: 90
 
-      - name: Publish APK to GitHub Releases
+      - name: Publish APK & Live OTA Bundle to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -125,6 +151,8 @@ jobs:
           gh release create "$TAG" \
             "MeraPro-v1.0.${GITHUB_RUN_NUMBER}.apk" \
             "MeraPro-latest.apk" \
-            --title "MeraPro $TAG (Android APK)" \
-            --notes "Otomatik GitHub bulut derlemesi. Telefondan **MeraPro-latest.apk** dosyasını indirip doğrudan kurabilirsiniz." \
+            "merapro-web-bundle.zip" \
+            "merapro-update.json" \
+            --title "MeraPro $TAG (Android APK + Canlı OTA)" \
+            --notes "Otomatik GitHub bulut derlemesi. Mevcut kullanıcılar uygulama içinden **Güncellemeyi Kontrol Et** diyerek 2 saniyede güncelleyebilir; ilk kurulum için **MeraPro-latest.apk** indirin." \
             --latest
