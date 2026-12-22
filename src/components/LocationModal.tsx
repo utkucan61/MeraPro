@@ -43,6 +43,10 @@ export const LocationModal: React.FC<LocationModalProps> = ({
   );
   const [selectedProvince, setSelectedProvince] = useState<string>('Trabzon');
 
+  useEffect(() => {
+    setWaterModeOverride(activeSpot.waterMode ?? 'auto');
+  }, [activeSpot.id, activeSpot.waterMode]);
+
   const provinces = useMemo(() => getProvinces(), []);
   const provinceDistricts = useMemo(
     () => TURKISH_DISTRICTS.filter((d) => d.province === selectedProvince),
@@ -146,17 +150,22 @@ export const LocationModal: React.FC<LocationModalProps> = ({
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        {/* GPS Button */}
+        {/* GPS Button with Radar Pulse while locating */}
         <button
           onClick={handleLocateMe}
           disabled={gpsLoading}
-          className="w-full py-3 px-4 rounded-2xl mp-accent-btn text-sm flex items-center justify-center gap-2 shadow-lg"
+          className="w-full py-3.5 px-4 rounded-2xl mp-accent-btn text-sm flex items-center justify-center gap-2.5 shadow-lg active:scale-[0.98] transition-transform"
         >
-          {gpsLoading ? (
-            <Loader2 className="w-4 h-4 animate-spin" />
-          ) : (
-            <LocateFixed className="w-4 h-4" />
-          )}
+          <span className="relative flex items-center justify-center">
+            {gpsLoading && (
+              <span className="absolute w-6 h-6 rounded-full bg-current/35 radar-ping" />
+            )}
+            {gpsLoading ? (
+              <Loader2 className="w-4 h-4 animate-spin relative z-10" />
+            ) : (
+              <LocateFixed className="w-4 h-4 relative z-10" />
+            )}
+          </span>
           <span>{gpsLoading ? 'GPS & İlçe Tespit Ediliyor...' : 'GPS ile Konumumu Bul'}</span>
         </button>
 
@@ -299,7 +308,11 @@ export const LocationModal: React.FC<LocationModalProps> = ({
                   <div className="text-sm font-bold">{sp.name}</div>
                   <div className="text-[11px] text-[var(--text-secondary)]">
                     {sp.regionLabel}
-                    {sp.knownDepthM ? ` • ~${sp.knownDepthM} m` : ''}
+                    {sp.userDepthM
+                      ? ` • ${sp.userDepthM} m (Senin)`
+                      : sp.knownDepthM
+                      ? ` • ~${sp.knownDepthM} m`
+                      : ''}
                   </div>
                 </div>
                 <MapPin className="w-4 h-4 text-emerald-400 shrink-0" />

@@ -2,80 +2,92 @@
 @import "maplibre-gl/dist/maplibre-gl.css";
 
 /* ============================================================================
-   4 Researched Marine Color Palettes (Avoids pure #000 halation, crisp legibility)
+   4 Vivid Modern Marine Palettes — Luminous, Appetizing, Crisp Outdoor Contrast
    ============================================================================ */
 :root,
 [data-theme="ocean"] {
-  --bg-app: #08111e;
-  --bg-card: #0f1d33;
-  --bg-card-2: #162844;
-  --bg-glass: rgba(15, 29, 51, 0.86);
-  --border-subtle: rgba(148, 163, 184, 0.14);
-  --border-accent: rgba(34, 211, 238, 0.34);
-  --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --accent: #22d3ee;
-  --accent-soft: rgba(34, 211, 238, 0.14);
-  --accent-contrast: #06131f;
-  --good: #34d399;
-  --warn: #fbbf24;
-  --bad: #f87171;
-  --orb-glow: rgba(34, 211, 238, 0.22);
+  --bg-app: #061326;
+  --bg-glow-1: rgba(0, 216, 255, 0.19);
+  --bg-glow-2: rgba(59, 130, 246, 0.16);
+  --bg-card: rgba(13, 33, 64, 0.86);
+  --bg-card-2: rgba(20, 46, 86, 0.78);
+  --bg-glass: rgba(7, 21, 43, 0.88);
+  --border-subtle: rgba(125, 211, 252, 0.18);
+  --border-accent: rgba(0, 229, 255, 0.48);
+  --text-primary: #f8fbff;
+  --text-secondary: #a5c4e4;
+  --accent: #00e5ff;
+  --accent-2: #3b82f6;
+  --accent-soft: rgba(0, 229, 255, 0.16);
+  --accent-contrast: #031525;
+  --good: #10f0a0;
+  --warn: #ffc83d;
+  --bad: #ff5c77;
+  --orb-glow: rgba(0, 229, 255, 0.34);
 }
 
 [data-theme="aegean"] {
-  --bg-app: #061519;
-  --bg-card: #0b2229;
-  --bg-card-2: #11303a;
-  --bg-glass: rgba(11, 34, 41, 0.88);
-  --border-subtle: rgba(94, 234, 212, 0.14);
-  --border-accent: rgba(20, 184, 166, 0.38);
-  --text-primary: #ecfeff;
-  --text-secondary: #8eb6be;
-  --accent: #2dd4bf;
-  --accent-soft: rgba(45, 212, 191, 0.15);
-  --accent-contrast: #041519;
-  --good: #34d399;
-  --warn: #fbbf24;
-  --bad: #fb7185;
-  --orb-glow: rgba(45, 212, 191, 0.24);
+  --bg-app: #04191e;
+  --bg-glow-1: rgba(0, 245, 212, 0.2);
+  --bg-glow-2: rgba(14, 165, 233, 0.15);
+  --bg-card: rgba(8, 42, 50, 0.86);
+  --bg-card-2: rgba(13, 58, 68, 0.78);
+  --bg-glass: rgba(5, 28, 34, 0.9);
+  --border-subtle: rgba(94, 234, 212, 0.2);
+  --border-accent: rgba(0, 245, 212, 0.5);
+  --text-primary: #f0fdfa;
+  --text-secondary: #99d6d0;
+  --accent: #00f5d4;
+  --accent-2: #06b6d4;
+  --accent-soft: rgba(0, 245, 212, 0.17);
+  --accent-contrast: #031a1d;
+  --good: #22f59e;
+  --warn: #ffd15c;
+  --bad: #ff6384;
+  --orb-glow: rgba(0, 245, 212, 0.34);
 }
 
 [data-theme="dawn"] {
-  --bg-app: #0c0f1d;
-  --bg-card: #151a30;
-  --bg-card-2: #1e2542;
-  --bg-glass: rgba(21, 26, 48, 0.88);
-  --border-subtle: rgba(165, 180, 252, 0.15);
-  --border-accent: rgba(251, 146, 60, 0.38);
-  --text-primary: #f8fafc;
-  --text-secondary: #9aa5c4;
-  --accent: #fb923c;
-  --accent-soft: rgba(251, 146, 60, 0.15);
-  --accent-contrast: #140c06;
-  --good: #34d399;
-  --warn: #fbbf24;
-  --bad: #f87171;
-  --orb-glow: rgba(251, 146, 60, 0.24);
+  --bg-app: #100d24;
+  --bg-glow-1: rgba(255, 123, 58, 0.22);
+  --bg-glow-2: rgba(168, 85, 247, 0.18);
+  --bg-card: rgba(25, 24, 58, 0.86);
+  --bg-card-2: rgba(36, 35, 78, 0.78);
+  --bg-glass: rgba(18, 16, 42, 0.9);
+  --border-subtle: rgba(251, 146, 60, 0.2);
+  --border-accent: rgba(255, 138, 76, 0.52);
+  --text-primary: #fffaf5;
+  --text-secondary: #c4b5dd;
+  --accent: #ff8a3d;
+  --accent-2: #f43f5e;
+  --accent-soft: rgba(255, 138, 61, 0.18);
+  --accent-contrast: #1b0a04;
+  --good: #34f5a8;
+  --warn: #ffd147;
+  --bad: #ff577f;
+  --orb-glow: rgba(255, 138, 61, 0.35);
 }
 
 /* Gece Avı Kırmızı Işık Modu — karanlıkta göz adaptasyonunu korur */
 [data-theme="night"] {
-  --bg-app: #090203;
-  --bg-card: #150608;
-  --bg-card-2: #210a0d;
-  --bg-glass: rgba(21, 6, 8, 0.92);
-  --border-subtle: rgba(239, 68, 68, 0.22);
-  --border-accent: rgba(239, 68, 68, 0.48);
-  --text-primary: #fca5a5;
-  --text-secondary: #b91c1c;
-  --accent: #ef4444;
-  --accent-soft: rgba(239, 68, 68, 0.16);
-  --accent-contrast: #1a0406;
-  --good: #f87171;
+  --bg-app: #0c0204;
+  --bg-glow-1: rgba(239, 68, 68, 0.18);
+  --bg-glow-2: rgba(185, 28, 28, 0.14);
+  --bg-card: rgba(28, 7, 11, 0.9);
+  --bg-card-2: rgba(42, 11, 16, 0.84);
+  --bg-glass: rgba(22, 5, 8, 0.94);
+  --border-subtle: rgba(248, 113, 113, 0.26);
+  --border-accent: rgba(255, 69, 69, 0.56);
+  --text-primary: #fee2e2;
+  --text-secondary: #f87171;
+  --accent: #ff4444;
+  --accent-2: #dc2626;
+  --accent-soft: rgba(255, 68, 68, 0.2);
+  --accent-contrast: #1a0305;
+  --good: #ff6b6b;
   --warn: #fb923c;
   --bad: #dc2626;
-  --orb-glow: rgba(239, 68, 68, 0.25);
+  --orb-glow: rgba(255, 68, 68, 0.34);
 }
 
 html,
@@ -85,6 +97,10 @@ body,
   margin: 0;
   padding: 0;
   background-color: var(--bg-app);
+  background-image:
+    radial-gradient(ellipse 95% 42% at 50% -4%, var(--bg-glow-1) 0%, transparent 72%),
+    radial-gradient(ellipse 75% 45% at 100% 35%, var(--bg-glow-2) 0%, transparent 75%);
+  background-attachment: fixed;
   color: var(--text-primary);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
   -webkit-tap-highlight-color: transparent;
@@ -93,29 +109,43 @@ body,
 }
 
 .mp-card {
-  background: linear-gradient(180deg, var(--bg-card) 0%, color-mix(in srgb, var(--bg-card) 92%, black) 100%);
+  background: linear-gradient(
+    165deg,
+    var(--bg-card) 0%,
+    color-mix(in srgb, var(--bg-card) 82%, black) 100%
+  );
   border: 1px solid var(--border-subtle);
-  border-radius: 18px;
-  box-shadow: 0 6px 24px -12px rgba(0, 0, 0, 0.55);
-  transition: background-color 260ms ease, border-color 220ms ease;
+  border-radius: 20px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 10px 28px -14px rgba(0, 0, 0, 0.65);
+  transition: background-color 240ms ease, border-color 220ms ease, transform 160ms ease;
 }
 
 .mp-card-soft {
   background-color: var(--bg-card-2);
   border: 1px solid var(--border-subtle);
-  border-radius: 13px;
+  border-radius: 14px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
 .mp-accent-btn {
-  background-color: var(--accent);
+  background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
   color: var(--accent-contrast);
-  font-weight: 700;
+  font-weight: 800;
+  box-shadow: 0 6px 20px -6px var(--orb-glow);
 }
 
 .mp-accent-pill {
   background-color: var(--accent-soft);
   color: var(--accent);
   border: 1px solid var(--border-accent);
+}
+
+.mp-cta-bait {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.24) 0%, rgba(0, 229, 255, 0.2) 100%);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  box-shadow: 0 8px 24px -10px rgba(16, 185, 129, 0.45);
 }
 
 .safe-top {
@@ -127,7 +157,7 @@ body,
 }
 
 /* ============================================================================
-   Smooth Ocean-Inspired Animations (60fps GPU-friendly transforms)
+   Fluid 60fps GPU-Friendly Animations
    ============================================================================ */
 @keyframes tabEnter {
   from {
@@ -165,11 +195,45 @@ body,
 @keyframes modalUp {
   from {
     opacity: 0;
-    transform: translateY(24px) scale(0.98);
+    transform: translateY(26px) scale(0.97);
   }
   to {
     opacity: 1;
     transform: none;
+  }
+}
+
+@keyframes barRise {
+  from {
+    transform: scaleY(0.15);
+    opacity: 0.35;
+  }
+  to {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes popBump {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.24);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes radarPing {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.75;
+  }
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
   }
 }
 
@@ -198,7 +262,7 @@ body,
   }
   50% {
     opacity: 0.45;
-    transform: scale(1.35);
+    transform: scale(1.38);
   }
 }
 
@@ -208,14 +272,14 @@ body,
     opacity: 0;
   }
   15% {
-    opacity: 0.72;
+    opacity: 0.8;
   }
   50% {
     transform: translateX(44px) translateY(-5px);
-    opacity: 0.85;
+    opacity: 0.92;
   }
   85% {
-    opacity: 0.72;
+    opacity: 0.8;
   }
   100% {
     transform: translateX(118px) translateY(2px);
@@ -229,7 +293,7 @@ body,
     opacity: 0;
   }
   30% {
-    opacity: 0.55;
+    opacity: 0.65;
   }
   100% {
     transform: translateY(-42px) scale(1.1);
@@ -253,32 +317,49 @@ body,
   animation: modalUp 240ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
+.animate-bar-rise {
+  transform-origin: bottom center;
+  animation: barRise 420ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.animate-pop {
+  animation: popBump 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.radar-ping {
+  animation: radarPing 1.6s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
 .wave-drift-1 {
-  animation: waveDriftA 5.5s linear infinite;
+  will-change: transform;
+  animation: waveDriftA 5.2s linear infinite;
 }
 
 .wave-drift-2 {
-  animation: waveDriftB 8.5s linear infinite;
+  will-change: transform;
+  animation: waveDriftB 8.2s linear infinite;
 }
 
 .pulse-live {
-  animation: livePulse 2.2s ease-in-out infinite;
+  animation: livePulse 2s ease-in-out infinite;
 }
 
 .fish-swim-active {
-  animation: fishSwim 6.5s ease-in-out infinite;
+  will-change: transform;
+  animation: fishSwim 6.2s ease-in-out infinite;
 }
 
 .fish-swim-calm {
-  animation: fishSwim 11s ease-in-out infinite;
+  will-change: transform;
+  animation: fishSwim 10.5s ease-in-out infinite;
 }
 
 .bubble-rise-1 {
-  animation: bubbleRise 4.2s ease-in infinite;
+  animation: bubbleRise 4s ease-in infinite;
 }
 
 .bubble-rise-2 {
-  animation: bubbleRise 5.6s ease-in 1.7s infinite;
+  animation: bubbleRise 5.4s ease-in 1.6s infinite;
 }
 
 /* Battery saver: pause all ambient animations when app is backgrounded or reduced motion requested */
@@ -295,7 +376,9 @@ body,
   .fish-swim-calm,
   .bubble-rise-1,
   .bubble-rise-2,
-  .pulse-live {
+  .pulse-live,
+  .radar-ping,
+  .animate-bar-rise {
     animation: none !important;
   }
 }
@@ -309,7 +392,7 @@ body,
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.25);
+  background: rgba(125, 211, 252, 0.26);
   border-radius: 999px;
 }
 

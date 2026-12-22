@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
@@ -31,6 +31,8 @@ import type {
   SubstrateType,
 } from '../types/index.ts';
 
+export type AdviceSubTab = 'rig' | 'my_bait' | 'knots';
+
 interface AdviceTabProps {
   bundle: ForecastBundle;
   activeDay: DayGroup;
@@ -39,6 +41,8 @@ interface AdviceTabProps {
   catches: CatchEntry[];
   showBoatSpecies: boolean;
   selectedSpeciesId: string;
+  subTab: AdviceSubTab;
+  onChangeSubTab: (t: AdviceSubTab) => void;
   onSelectSpeciesId: (id: string) => void;
 }
 
@@ -164,18 +168,25 @@ export const AdviceTab: React.FC<AdviceTabProps> = ({
   catches,
   showBoatSpecies,
   selectedSpeciesId,
+  subTab,
+  onChangeSubTab,
   onSelectSpeciesId,
 }) => {
-  const [subTab, setSubTab] = useState<'rig' | 'my_bait' | 'knots'>('rig');
   const [showAllSpecies, setShowAllSpecies] = useState(false);
   const [selectedStyle, setSelectedStyle] = useState<FishingStyle>('shore_bait');
 
-  // Reverse "Elimdeki Yeme Göre" state
+  // Reverse "Elimdeki Yeme Göre" state — stays synced when user switches spots!
   const [pickedBaitId, setPickedBaitId] = useState<string>('chicken_heart_liver');
   const [pickedSubstrate, setPickedSubstrate] = useState<SubstrateType>(
     bundle.spot.substrate ?? 'sandy'
   );
   const [pickedGearStyle, setPickedGearStyle] = useState<FishingStyle>('shore_bait');
+
+  useEffect(() => {
+    if (bundle.spot.substrate) {
+      setPickedSubstrate(bundle.spot.substrate);
+    }
+  }, [bundle.spot.id, bundle.spot.substrate]);
 
   const hour = activeDay.hours[selectedHourIdx] ?? activeDay.hours[0];
 
@@ -235,13 +246,13 @@ export const AdviceTab: React.FC<AdviceTabProps> = ({
   return (
     <div className="space-y-3.5 pb-6">
       {/* Clean 3-Mode Top Switch: Takım & Yem | Elimdeki Yeme Göre | Düğüm Rehberi */}
-      <div className="grid grid-cols-3 gap-1 mp-card p-1.5">
+      <div className="grid grid-cols-3 gap-1.5 mp-card p-1.5">
         <button
           onClick={() => {
             triggerHaptic('light');
-            setSubTab('rig');
+            onChangeSubTab('rig');
           }}
-          className={`py-2 px-1 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all ${
+          className={`py-2.5 px-1 rounded-xl text-[11px] font-extrabold flex items-center justify-center gap-1 transition-all active:scale-95 ${
             subTab === 'rig' ? 'mp-accent-btn' : 'text-[var(--text-secondary)]'
           }`}
         >
@@ -250,10 +261,12 @@ export const AdviceTab: React.FC<AdviceTabProps> = ({
         <button
           onClick={() => {
             triggerHaptic('light');
-            setSubTab('my_bait');
+            onChangeSubTab('my_bait');
           }}
-          className={`py-2 px-1 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all ${
-            subTab === 'my_bait' ? 'mp-accent-btn' : 'text-[var(--text-secondary)]'
+          className={`relative py-2.5 px-1 rounded-xl text-[11px] font-extrabold flex items-center justify-center gap-1 transition-all active:scale-95 ${
+            subTab === 'my_bait'
+              ? 'mp-accent-btn'
+              : 'bg-emerald-500/12 text-emerald-200 border border-emerald-400/30'
           }`}
         >
           <Utensils className="w-3.5 h-3.5 shrink-0" /> Yemime Göre
@@ -261,9 +274,9 @@ export const AdviceTab: React.FC<AdviceTabProps> = ({
         <button
           onClick={() => {
             triggerHaptic('light');
-            setSubTab('knots');
+            onChangeSubTab('knots');
           }}
-          className={`py-2 px-1 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all ${
+          className={`py-2.5 px-1 rounded-xl text-[11px] font-extrabold flex items-center justify-center gap-1 transition-all active:scale-95 ${
             subTab === 'knots' ? 'mp-accent-btn' : 'text-[var(--text-secondary)]'
           }`}
         >
@@ -374,7 +387,7 @@ export const AdviceTab: React.FC<AdviceTabProps> = ({
                   onClick={() => {
                     triggerHaptic('light');
                     onSelectSpeciesId(m.species.id);
-                    setSubTab('rig');
+                    onChangeSubTab('rig');
                   }}
                   className={`w-full mp-card p-3 text-left flex items-center justify-between gap-2 active:scale-[0.99] transition-transform ${
                     m.isClosedToday ? 'border-rose-500/40 bg-rose-950/20' : ''

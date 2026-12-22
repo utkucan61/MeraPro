@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { App as CapApp } from '@capacitor/app';
 import { Geolocation } from '@capacitor/geolocation';
 import { StatusBar, Style } from '@capacitor/status-bar';
@@ -7,6 +8,7 @@ import {
   BookOpen,
   ChevronDown,
   Fish,
+  HelpCircle,
   Loader2,
   Map as MapIcon,
   MapPin,
@@ -14,14 +16,15 @@ import {
   RefreshCw,
   WifiOff,
   Wrench,
+  X,
 } from 'lucide-react';
-import { AdviceTab } from './components/AdviceTab.tsx';
+import { AdviceTab, type AdviceSubTab } from './components/AdviceTab.tsx';
 import { ForecastTab } from './components/ForecastTab.tsx';
 import { LocationModal } from './components/LocationModal.tsx';
 import { LogTab } from './components/LogTab.tsx';
-import { MapTab } from './components/MapTab.tsx';
 import { SpeciesTab } from './components/SpeciesTab.tsx';
 import {
+  getInstantCachedBundle,
   loadForecastForSpot,
   reverseGeocodeTurkish,
   runNetworkDiagnostics,
@@ -47,6 +50,11 @@ import {
 import { triggerHaptic } from './utils/haptics.ts';
 import type { AppTheme, CatchEntry, ForecastBundle, Spot } from './types/index.ts';
 
+// Code-split MapLibre (~800KB) so the initial Tahmin screen opens significantly faster!
+const LazyMapTab = React.lazy(() =>
+  import('./components/MapTab.tsx').then((m) => ({ default: m.MapTab }))
+);
+
 type TabId = 'forecast' | 'species' | 'advice' | 'map' | 'log';
 
 const TABS: { id: TabId; label: string; Icon: React.FC<{ className?: string }> }[] = [
@@ -58,10 +66,10 @@ const TABS: { id: TabId; label: string; Icon: React.FC<{ className?: string }> }
 ];
 
 const THEME_OPTIONS: { id: AppTheme; label: string; bg: string; swatch: string }[] = [
-  { id: 'ocean', label: 'Derin Okyanus', bg: '#08111e', swatch: '#22d3ee' },
-  { id: 'aegean', label: 'Ege Turkuazı', bg: '#061519', swatch: '#2dd4bf' },
-  { id: 'dawn', label: 'Şafak Altın', bg: '#0c0f1d', swatch: '#fb923c' },
-  { id: 'night', label: 'Gece Kırmızı', bg: '#090203', swatch: '#ef4444' },
+  { id: 'ocean', label: 'Canlı Okyanus', bg: '#061326', swatch: '#00e5ff' },
+  { id: 'aegean', label: 'Ege Turkuazı', bg: '#04191e', swatch: '#00f5d4' },
+  { id: 'dawn', label: 'Şafak Mercan', bg: '#100d24', swatch: '#ff8a3d' },
+  { id: 'night', label: 'Gece Kırmızı', bg: '#0c0204', swatch: '#ff4444' },
 ];
 
 export default function App() {
@@ -72,13 +80,17 @@ export default function App() {
 
   const [theme, setTheme] = useState<AppTheme>(() => getSavedTheme());
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const [helpModalOpen, setHelpModalOpen] = useState(false);
   const [showBoatSpecies, setShowBoatSpecies] = useState<boolean>(() => getShowBoatSpecies());
 
   const [activeSpot, setActiveSpot] = useState<Spot>(() => getSavedActiveSpot());
   const [favorites, setFavorites] = useState<Spot[]>(() => getFavoriteSpots());
   const [catches, setCatches] = useState<CatchEntry[]>(() => getCatchLog());
 
-  const [bundle, setBundle] = useState<ForecastBundle | null>(null);
+  // 0ms Instant Startup: hydrate cached snapshot immediately while fresh live data loads silently
+  const [bundle, setBundle] = useState<ForecastBundle | null>(() =>
+    getInstantCachedBundle(getSavedActiveSpot())
+  );
   const [loading, setLoading] = useState<boolean>(true);
   const [gpsInitStatus, setGpsInitStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -88,19 +100,23 @@ export default function App() {
   const [selectedDayIdx, setSelectedDayIdx] = useState<number>(0);
   const [selectedHourIdx, setSelectedHourIdx] = useState<number>(0);
   const [selectedSpeciesId, setSelectedSpeciesId] = useState<string>('levrek');
+  const [adviceSubTab, setAdviceSubTab] = useState<AdviceSubTab>('rig');
   const [locationModalOpen, setLocationModalOpen] = useState<boolean>(false);
 
-  // Monotonic fetch sequence ID so stale network responses never overwrite newer GPS/spot requests
+  // Track open 24h Species Modal so Android Back button closes it cleanly
+  const [speciesModalOpen, setSpeciesModalOpen] = useState(false);
+  const [closeSpeciesModalSignal, setCloseSpeciesModalSignal] = useState(0);
+
   const fetchSeqRef = useRef(0);
 
-  // Keep MapTab mounted once opened so returning to Map is instant (0ms, zero extra tile downloads)
+  // Keep MapTab mounted once opened so returning to Map is 0ms instant & saves mobile data
   useEffect(() => {
     if (tab === 'map' && !mapEverOpened) {
       setMapEverOpened(true);
     }
   }, [tab, mapEverOpened]);
 
-  // Battery optimization: pause ambient ocean/fish animations when app is hidden/screen off
+  // Battery saver: pause ambient animations when app is hidden/screen off
   useEffect(() => {
     const onVis = () => {
       document.documentElement.classList.toggle('mp-paused', document.hidden);
@@ -177,14 +193,18 @@ export default function App() {
     };
   }, []);
 
-  // Android Hardware / Gesture Back button handler
+  // Android Hardware / Gesture Back button handler (closes overlays cleanly before switching tab)
   useEffect(() => {
     let removeListener: (() => void) | undefined;
     CapApp.addListener('backButton', () => {
-      if (themeMenuOpen) {
+      if (helpModalOpen) {
+        setHelpModalOpen(false);
+      } else if (themeMenuOpen) {
         setThemeMenuOpen(false);
       } else if (locationModalOpen) {
         setLocationModalOpen(false);
+      } else if (speciesModalOpen) {
+        setCloseSpeciesModalSignal((n) => n + 1);
       } else if (tab !== 'forecast') {
         setTab('forecast');
       } else {
@@ -200,7 +220,7 @@ export default function App() {
     return () => {
       if (removeListener) removeListener();
     };
-  }, [themeMenuOpen, locationModalOpen, tab]);
+  }, [helpModalOpen, themeMenuOpen, locationModalOpen, speciesModalOpen, tab]);
 
   // Upgrade any old raw coordinate spot name ("Konum (41.xxx...)") into exact Turkish District
   useEffect(() => {
@@ -215,9 +235,13 @@ export default function App() {
     }
   }, [activeSpot.lat, activeSpot.lon, activeSpot.name]);
 
-  // Network-First live loader with race protection
+  // 0ms Instant Cache-First Render + Silent Live Network Refresh
   const fetchSpotData = useCallback(async (spot: Spot) => {
     const seq = ++fetchSeqRef.current;
+    const instant = getInstantCachedBundle(spot);
+    if (instant) {
+      setBundle(instant);
+    }
     setLoading(true);
     setError(null);
     setDiagLines(null);
@@ -229,11 +253,13 @@ export default function App() {
       setSelectedHourIdx(0);
     } catch (err) {
       if (seq !== fetchSeqRef.current) return;
-      setError(
-        err instanceof Error
-          ? `Canlı veri alınamadı (${err.message}).`
-          : 'Canlı veri alınamadı.'
-      );
+      if (!instant) {
+        setError(
+          err instanceof Error
+            ? `Canlı veri alınamadı (${err.message}).`
+            : 'Canlı veri alınamadı.'
+        );
+      }
     } finally {
       if (seq === fetchSeqRef.current) setLoading(false);
     }
@@ -244,7 +270,7 @@ export default function App() {
     fetchSpotData(activeSpot);
   }, [activeSpot, fetchSpotData]);
 
-  // Auto-refresh live data when returning to foreground (avoiding double fetch within 60s)
+  // Auto-refresh live data when returning to foreground (>60s old)
   useEffect(() => {
     let removeStateListener: (() => void) | undefined;
     CapApp.addListener('appStateChange', ({ isActive }) => {
@@ -327,29 +353,45 @@ export default function App() {
     }
   }, [daySpeciesRanking, selectedSpeciesId]);
 
-  const handleSelectDay = (dayIdx: number) => {
+  const handleSelectDay = useCallback((dayIdx: number) => {
     setSelectedDayIdx(dayIdx);
     setSelectedHourIdx(0);
-  };
+  }, []);
 
-  const handleSelectSpot = (spot: Spot) => {
-    markUserPickedSpot();
-    setActiveSpot(spot);
-    if (tab === 'map') setTab('forecast');
-  };
+  const handleSelectSpot = useCallback(
+    (spot: Spot) => {
+      markUserPickedSpot();
+      setActiveSpot(spot);
+      if (tab === 'map') setTab('forecast');
+    },
+    [tab]
+  );
 
-  const handleToggleBoatSpecies = () => {
+  const handleToggleBoatSpecies = useCallback(() => {
     setShowBoatSpecies((prev) => {
       const next = !prev;
       saveShowBoatSpecies(next);
       return next;
     });
-  };
+  }, []);
 
-  const handleJumpToAdvice = (speciesId: string) => {
-    setSelectedSpeciesId(speciesId);
+  const handleJumpToAdvice = useCallback(
+    (speciesId: string) => {
+      setSelectedSpeciesId(speciesId);
+      setAdviceSubTab('rig');
+      switchTab('advice');
+    },
+    [switchTab]
+  );
+
+  const handleOpenBaitMatcher = useCallback(() => {
+    setAdviceSubTab('my_bait');
     switchTab('advice');
-  };
+  }, [switchTab]);
+
+  const handleOpenSpeciesTab = useCallback(() => {
+    switchTab('species');
+  }, [switchTab]);
 
   const currentLiveHour = activeDay?.hours[selectedHourIdx] ?? bundle?.hours[0] ?? null;
   const liveWindForMap = currentLiveHour
@@ -375,8 +417,8 @@ export default function App() {
   const activeTabIndex = TABS.findIndex((t) => t.id === tab);
 
   return (
-    <div className="min-h-screen flex flex-col bg-[var(--bg-app)] text-[var(--text-primary)]">
-      {/* Sleek Top Header */}
+    <div className="min-h-screen flex flex-col text-[var(--text-primary)]">
+      {/* Sleek Glass Top Header */}
       <header className="sticky top-0 z-30 safe-top bg-[var(--bg-glass)] backdrop-blur-xl border-b border-[var(--border-subtle)] px-3.5 pb-2.5">
         <div className="flex items-center justify-between gap-2 max-w-xl mx-auto">
           <button
@@ -386,8 +428,11 @@ export default function App() {
             }}
             className="flex items-center gap-2.5 min-w-0 flex-1 text-left py-1 active:opacity-80"
           >
-            <div className="w-9 h-9 rounded-2xl mp-accent-pill flex items-center justify-center shrink-0">
-              <MapPin className="w-4 h-4" />
+            <div className="relative w-9 h-9 rounded-2xl mp-accent-pill flex items-center justify-center shrink-0">
+              {gpsInitStatus && (
+                <span className="absolute inset-0 rounded-2xl bg-[var(--accent)]/30 radar-ping" />
+              )}
+              <MapPin className="w-4 h-4 relative z-10" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1">
@@ -396,28 +441,43 @@ export default function App() {
               </div>
               <div className="text-[11px] text-[var(--text-secondary)] truncate flex items-center gap-1.5">
                 <span>{bundle ? BASIN_LABELS[bundle.basin] : activeSpot.regionLabel}</span>
-                {bundle && !bundle.fromCache && (
-                  <span className="inline-flex items-center gap-1 text-emerald-400 font-semibold">
+                {loading && bundle ? (
+                  <span className="inline-flex items-center gap-1 text-[var(--accent)] font-semibold">
+                    • Yenileniyor...
+                  </span>
+                ) : bundle && !bundle.fromCache ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold">
                     • <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 pulse-live inline-block" /> Canlı {fetchedTimeLabel}
                   </span>
-                )}
-                {bundle?.fromCache && (
+                ) : bundle?.fromCache ? (
                   <span className="inline-flex items-center gap-0.5 text-amber-300 font-semibold">
-                    • <WifiOff className="w-3 h-3" /> Çevrimdışı
+                    • <WifiOff className="w-3 h-3" /> Önbellek
                   </span>
-                )}
+                ) : null}
               </div>
             </div>
           </button>
 
-          {/* Theme Palette & Live Refresh */}
+          {/* Mini Guide (?) + Theme Palette + Live Refresh */}
           <div className="flex items-center gap-1.5 shrink-0 relative">
+            <button
+              onClick={() => {
+                triggerHaptic('light');
+                setThemeMenuOpen(false);
+                setHelpModalOpen(true);
+              }}
+              className="p-2 rounded-xl mp-card-soft text-amber-300 active:scale-90 transition-transform"
+              aria-label="Hızlı Rehber"
+              title="Hızlı Rehber"
+            >
+              <HelpCircle className="w-4 h-4" />
+            </button>
             <button
               onClick={() => {
                 triggerHaptic('light');
                 setThemeMenuOpen((v) => !v);
               }}
-              className="p-2 rounded-xl mp-card-soft text-[var(--accent)]"
+              className="p-2 rounded-xl mp-card-soft text-[var(--accent)] active:scale-90 transition-transform"
               aria-label="Tema Rengi"
             >
               <Palette className="w-4 h-4" />
@@ -428,7 +488,7 @@ export default function App() {
                 fetchSpotData(activeSpot);
               }}
               disabled={loading}
-              className="p-2 rounded-xl mp-card-soft text-[var(--text-secondary)]"
+              className="p-2 rounded-xl mp-card-soft text-[var(--text-secondary)] active:scale-90 transition-transform"
               aria-label="Canlı Yenile"
             >
               <RefreshCw
@@ -449,12 +509,12 @@ export default function App() {
                       setTheme(opt.id);
                       setThemeMenuOpen(false);
                     }}
-                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
-                      theme === opt.id ? 'mp-accent-pill' : 'hover:bg-white/5 text-[var(--text-primary)]'
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-bold transition-colors ${
+                      theme === opt.id ? 'mp-accent-pill' : 'hover:bg-white/6 text-[var(--text-primary)]'
                     }`}
                   >
                     <span
-                      className="w-3.5 h-3.5 rounded-full shrink-0 border border-white/25"
+                      className="w-3.5 h-3.5 rounded-full shrink-0 border border-white/30 shadow-sm"
                       style={{ backgroundColor: opt.swatch }}
                     />
                     <span>{opt.label}</span>
@@ -480,7 +540,7 @@ export default function App() {
         onTouchEnd={handleTouchEnd}
       >
         {error && (
-          <div className="mp-card p-4 text-center space-y-2.5 mb-3 border-rose-500/35">
+          <div className="mp-card p-4 text-center space-y-2.5 mb-3 border-rose-500/40">
             <p className="text-xs text-rose-300 break-words">{error}</p>
             <div className="flex items-center justify-center gap-2">
               <button
@@ -503,7 +563,7 @@ export default function App() {
               </button>
             </div>
             {diagLines && (
-              <div className="text-left text-[11px] font-mono bg-black/30 rounded-xl p-2.5 space-y-1 text-slate-200">
+              <div className="text-left text-[11px] font-mono bg-black/35 rounded-xl p-2.5 space-y-1 text-slate-200">
                 {diagLines.map((line, i) => (
                   <div key={i} className="break-all">
                     {line}
@@ -516,27 +576,37 @@ export default function App() {
 
         {loading && !bundle && tab !== 'map' && tab !== 'log' && (
           <div className="space-y-3.5 animate-pulse mt-2">
-            <div className="grid grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-4 gap-2">
               {[0, 1, 2, 3].map((k) => (
-                <div key={k} className="h-12 rounded-2xl bg-white/5" />
+                <div key={k} className="h-12 rounded-2xl bg-white/8" />
               ))}
             </div>
-            <div className="h-36 rounded-2xl bg-white/5" />
-            <div className="h-40 rounded-2xl bg-white/5" />
+            <div className="h-44 rounded-2xl bg-white/8" />
+            <div className="h-36 rounded-2xl bg-white/8" />
           </div>
         )}
 
-        {/* Persistent Memory-Cached MapTab (opens in 0ms on subsequent visits, saves mobile data!) */}
+        {/* Lazy-Loaded & Memory-Cached MapTab (opens in 0ms on subsequent visits!) */}
         {mapEverOpened && (
           <div className={tab === 'map' ? `block ${tabAnimClass}` : 'hidden'}>
-            <MapTab
-              visible={tab === 'map'}
-              activeSpot={activeSpot}
-              favorites={favorites}
-              liveWind={liveWindForMap}
-              onSelectSpot={handleSelectSpot}
-              onSaveFavorite={(sp) => setFavorites(saveFavoriteSpot(sp))}
-            />
+            <Suspense
+              fallback={
+                <div className="mp-card h-[calc(100vh-146px)] min-h-[430px] flex flex-col items-center justify-center gap-2.5 text-xs text-[var(--text-secondary)]">
+                  <Loader2 className="w-7 h-7 animate-spin text-[var(--accent)]" />
+                  <span className="font-semibold">Uydu ve Deniz Haritası hazırlanıyor...</span>
+                </div>
+              }
+            >
+              <LazyMapTab
+                visible={tab === 'map'}
+                activeSpot={activeSpot}
+                favorites={favorites}
+                liveWind={liveWindForMap}
+                liveHour={currentLiveHour}
+                onSelectSpot={handleSelectSpot}
+                onSaveFavorite={(sp) => setFavorites(saveFavoriteSpot(sp))}
+              />
+            </Suspense>
           </div>
         )}
 
@@ -551,7 +621,8 @@ export default function App() {
                 onSelectDay={handleSelectDay}
                 onSelectHour={setSelectedHourIdx}
                 onSelectSpeciesForAdvice={handleJumpToAdvice}
-                onOpenSpeciesTab={() => switchTab('species')}
+                onOpenSpeciesTab={handleOpenSpeciesTab}
+                onOpenBaitMatcher={handleOpenBaitMatcher}
               />
             )}
 
@@ -563,6 +634,8 @@ export default function App() {
                 selectedHourIdx={selectedHourIdx}
                 speciesRanking={daySpeciesRanking}
                 showBoatSpecies={showBoatSpecies}
+                closeModalSignal={closeSpeciesModalSignal}
+                onDetailModalChange={setSpeciesModalOpen}
                 onToggleBoatSpecies={handleToggleBoatSpecies}
                 onSelectDay={handleSelectDay}
                 onSelectHour={setSelectedHourIdx}
@@ -579,6 +652,8 @@ export default function App() {
                 catches={catches}
                 showBoatSpecies={showBoatSpecies}
                 selectedSpeciesId={selectedSpeciesId}
+                subTab={adviceSubTab}
+                onChangeSubTab={setAdviceSubTab}
                 onSelectSpeciesId={setSelectedSpeciesId}
               />
             )}
@@ -602,16 +677,15 @@ export default function App() {
         )}
       </main>
 
-      {/* Fixed Bottom Navigation with Smooth Sliding Active Pill */}
+      {/* Fixed Bottom Navigation with Smooth Gliding Active Pill */}
       <nav className="fixed bottom-0 left-0 right-0 z-30 safe-bottom bg-[var(--bg-glass)] backdrop-blur-xl border-t border-[var(--border-subtle)]">
         <div className="max-w-xl mx-auto px-2 pt-1.5 relative">
-          {/* Gliding Active Pill Indicator */}
           <div className="relative grid grid-cols-5">
             <div
               className="absolute inset-y-0 left-0 w-1/5 px-1 transition-transform duration-300 ease-out pointer-events-none"
               style={{ transform: `translateX(${Math.max(0, activeTabIndex) * 100}%)` }}
             >
-              <div className="w-full h-full rounded-2xl bg-[var(--accent-soft)] border border-[var(--border-accent)]" />
+              <div className="w-full h-full rounded-2xl bg-[var(--accent-soft)] border border-[var(--border-accent)] shadow-sm" />
             </div>
 
             {TABS.map(({ id, label, Icon }) => {
@@ -624,11 +698,11 @@ export default function App() {
                     switchTab(id);
                   }}
                   className={`relative z-10 flex flex-col items-center justify-center py-1.5 rounded-2xl transition-all duration-200 ${
-                    active ? 'text-[var(--accent)] scale-[1.04]' : 'text-[var(--text-secondary)]'
+                    active ? 'text-[var(--accent)] scale-[1.05]' : 'text-[var(--text-secondary)]'
                   }`}
                 >
-                  <Icon className={`w-5 h-5 ${active ? 'stroke-[2.4]' : 'stroke-[1.8]'}`} />
-                  <span className={`text-[10px] mt-0.5 ${active ? 'font-bold' : 'font-medium'}`}>
+                  <Icon className={`w-5 h-5 ${active ? 'stroke-[2.5]' : 'stroke-[1.8]'}`} />
+                  <span className={`text-[10px] mt-0.5 ${active ? 'font-extrabold' : 'font-semibold'}`}>
                     {label}
                   </span>
                 </button>
@@ -646,6 +720,88 @@ export default function App() {
         onClose={() => setLocationModalOpen(false)}
         onSelectSpot={handleSelectSpot}
       />
+
+      {/* 10-Second Plain-Turkish Mini Guide Modal (?) */}
+      {helpModalOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-3 safe-bottom"
+            onClick={() => setHelpModalOpen(false)}
+          >
+            <div
+              className="w-full max-w-xl mp-card p-4 space-y-3 animate-modal-up max-h-[85vh] overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-base font-black text-[var(--accent)]">
+                    10 Saniyede MeraPro Rehberi
+                  </h3>
+                  <p className="text-[11px] text-[var(--text-secondary)]">
+                    Teknik kelimelere takılmadan tek bakışta anla
+                  </p>
+                </div>
+                <button
+                  onClick={() => setHelpModalOpen(false)}
+                  className="p-2 rounded-xl mp-card-soft text-[var(--text-secondary)]"
+                  aria-label="Kapat"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2 text-xs">
+                <div className="mp-card-soft p-3 space-y-1.5">
+                  <div className="font-extrabold text-white">1. Renkler Ne Anlama Geliyor?</div>
+                  <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                    <span className="px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-200 font-bold">
+                      🟢 76+ Çok İyi (Kaçırma)
+                    </span>
+                    <span className="px-2 py-1 rounded-lg bg-cyan-500/20 text-cyan-200 font-bold">
+                      🔵 58–75 İyi (Verimli)
+                    </span>
+                    <span className="px-2 py-1 rounded-lg bg-amber-500/20 text-amber-200 font-bold">
+                      🟡 42–57 Orta (Sabırlı Ol)
+                    </span>
+                    <span className="px-2 py-1 rounded-lg bg-rose-500/20 text-rose-200 font-bold">
+                      🔴 41- Zayıf / Bekle
+                    </span>
+                  </div>
+                </div>
+
+                <div className="mp-card-soft p-3 space-y-1">
+                  <div className="font-extrabold text-emerald-300">2. Elindeki Yeme Göre Balık Bul</div>
+                  <p className="text-[var(--text-secondary)] leading-relaxed">
+                    Ana ekrandaki yeşil <strong className="text-white">“Elindeki Yeme Göre Balık Bul”</strong> butonuna veya alttan <strong className="text-white">Öneri → Yemime Göre</strong> sekmesine gir; elindeki yemi (tavuk ciğeri, boru kurdu, sahte...) ve zemini seç, hangi balığın geleceğini anında gör.
+                  </p>
+                </div>
+
+                <div className="mp-card-soft p-3 space-y-1">
+                  <div className="font-extrabold text-cyan-300">3. Barometrik Basınç & Kartlar</div>
+                  <p className="text-[var(--text-secondary)] leading-relaxed">
+                    Basınç düşerken balıklar hava değişimi öncesi kıyıda yemlenir. Ana ekrandaki 6 hava/deniz kartından <strong className="text-white">hangisine dokunursan dokun</strong> 1 cümlelik Türkçe anlamı açılır.
+                  </p>
+                </div>
+
+                <div className="mp-card-soft p-3 space-y-1">
+                  <div className="font-extrabold text-amber-300">4. Solunar Majör & Altın Saat</div>
+                  <p className="text-[var(--text-secondary)] leading-relaxed">
+                    <strong className="text-amber-200">Sarı nokta (Solunar Majör)</strong> Ay’ın çekim gücünün balığı yemlendirdiği 2 saatlik zirvedir. <strong className="text-orange-300">Turuncu nokta (Altın Saat)</strong> gün doğumu/batımı alacakaranlığıdır — ikisi çakışırsa en iyi saattir!
+                  </p>
+                </div>
+              </div>
+
+              <button
+                onClick={() => setHelpModalOpen(false)}
+                className="w-full py-2.5 rounded-xl mp-accent-btn text-xs"
+              >
+                Anladım, Kapat
+              </button>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

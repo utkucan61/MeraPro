@@ -5,6 +5,7 @@ import {
   Camera,
   Compass,
   ExternalLink,
+  Fish,
   Layers,
   Loader2,
   MapPin,
@@ -13,22 +14,26 @@ import {
   Satellite,
   X,
 } from 'lucide-react';
+import { findNearestTurkishDistrict } from '../data/districts.ts';
+import { SPECIES_DATABASE, isSpeciesClosedOnDate } from '../data/species.ts';
 import { fetchPointDepthM, reverseGeocodeTurkish } from '../engine/api.ts';
 import { SUBSTRATE_LABELS } from '../engine/baitMatcher.ts';
 import { BASIN_LABELS, detectBasin } from '../engine/basin.ts';
+import { scoreSpeciesAtHour } from '../engine/scoring.ts';
 import { triggerHaptic } from '../utils/haptics.ts';
-import type { Spot, SubstrateType } from '../types/index.ts';
+import type { BasinId, HourlyCondition, Spot, SubstrateType } from '../types/index.ts';
 
 interface MapTabProps {
   visible: boolean;
   activeSpot: Spot;
   favorites: Spot[];
   liveWind?: { speedKmh: number; dirDeg: number; roseTr: string } | null;
+  liveHour?: HourlyCondition | null;
   onSelectSpot: (spot: Spot) => void;
   onSaveFavorite: (spot: Spot) => void;
 }
 
-type BaseMapMode = 'satellite' | 's2_2025' | 'osm' | 'dark';
+type BaseMapMode = 'satellite' | 'street' | 'dark';
 
 interface TappedPoint {
   lat: number;
@@ -51,7 +56,7 @@ const TILE_URLS = {
     'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/GoogleMapsCompatible/{z}/{y}/{x}.jpg',
   esriLabels:
     'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
-  osm: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+  street: 'https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
   dark: 'https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png',
   darkLabels: 'https://basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}.png',
   depth:
@@ -115,6 +120,7 @@ export const MapTab: React.FC<MapTabProps> = ({
   activeSpot,
   favorites,
   liveWind,
+  liveHour,
   onSelectSpot,
   onSaveFavorite,
 }) => {
@@ -127,6 +133,7 @@ export const MapTab: React.FC<MapTabProps> = ({
 
   const [baseLayer, setBaseLayer] = useState<BaseMapMode>('satellite');
   const [showLabels, setShowLabels] = useState(true);
+  const [showS2Overlay, setShowS2Overlay] = useState(false);
   const [showDepth, setShowDepth] = useState(true);
   const [showSeamark, setShowSeamark] = useState(true);
   const [showSst, setShowSst] = useState(false);
@@ -173,12 +180,12 @@ export const MapTab: React.FC<MapTabProps> = ({
             maxzoom: 14,
             attribution: 'ESA Sentinel-2 2025 (EOX)',
           },
-          osm: {
+          street: {
             type: 'raster',
-            tiles: [TILE_URLS.osm],
+            tiles: [TILE_URLS.street],
             tileSize: 256,
-            maxzoom: 18,
-            attribution: '© OpenStreetMap',
+            maxzoom: 19,
+            attribution: '© CartoDB / OSM',
           },
           dark: {
             type: 'raster',
@@ -235,9 +242,9 @@ export const MapTab: React.FC<MapTabProps> = ({
         },
         layers: [
           { id: 'base-satellite', type: 'raster', source: 'satellite', layout: { visibility: 'visible' } },
-          { id: 'base-s2-2025', type: 'raster', source: 's2_2025', layout: { visibility: 'none' } },
-          { id: 'base-osm', type: 'raster', source: 'osm', layout: { visibility: 'none' } },
+          { id: 'base-street', type: 'raster', source: 'street', layout: { visibility: 'none' } },
           { id: 'base-dark', type: 'raster', source: 'dark', layout: { visibility: 'none' } },
+          { id: 'overlay-s2-2025', type: 'raster', source: 's2_2025', paint: { 'raster-opacity': 0.92 }, layout: { visibility: 'none' } },
           { id: 'overlay-depth', type: 'raster', source: 'depth', paint: { 'raster-opacity': 0.5 }, layout: { visibility: 'visible' } },
           { id: 'overlay-sst', type: 'raster', source: 'sst', paint: { 'raster-opacity': 0.65 }, layout: { visibility: 'none' } },
           { id: 'overlay-chl', type: 'raster', source: 'chl', paint: { 'raster-opacity': 0.68 }, layout: { visibility: 'none' } },
@@ -420,16 +427,57 @@ export const MapTab: React.FC<MapTabProps> = ({
       }
     };
     setVis('base-satellite', baseLayer === 'satellite');
-    setVis('base-s2-2025', baseLayer === 's2_2025');
-    setVis('base-osm', baseLayer === 'osm');
+    setVis('base-street', baseLayer === 'street');
     setVis('base-dark', baseLayer === 'dark');
-    setVis('overlay-esri-labels', (baseLayer === 'satellite' || baseLayer === 's2_2025') && showLabels);
+    setVis('overlay-s2-2025', showS2Overlay);
+    setVis('overlay-esri-labels', baseLayer === 'satellite' && showLabels);
     setVis('overlay-dark-labels', baseLayer === 'dark' && showLabels);
     setVis('overlay-depth', showDepth);
     setVis('overlay-seamark', showSeamark);
     setVis('overlay-sst', showSst);
     setVis('overlay-chl', showChl);
-  }, [styleReady, baseLayer, showLabels, showDepth, showSeamark, showSst, showChl]);
+  }, [styleReady, baseLayer, showS2Overlay, showLabels, showDepth, showSeamark, showSst, showChl]);
+
+  const resolveTappedBasin = (pt: TappedPoint): BasinId => {
+    if (pt.depthM !== null) {
+      return detectBasin(pt.lat, pt.lon, 'auto', true);
+    }
+    const nearest = findNearestTurkishDistrict(pt.lat, pt.lon);
+    if (nearest.district.waterMode === 'freshwater') {
+      return 'freshwater';
+    }
+    return detectBasin(pt.lat, pt.lon, 'auto', true);
+  };
+
+  // Instant regional shore-species preview for any tapped point on the map
+  const tappedPreview = (() => {
+    if (!tapped) return null;
+    const basin = resolveTappedBasin(tapped);
+    const nowDate = new Date();
+    const monthIdx = nowDate.getMonth();
+    const reliableDepth = tapped.depthM !== null && tapped.depthM >= 2.5 ? tapped.depthM : null;
+    const canUseLiveHour = Boolean(liveHour && activeSpot.basin === basin);
+    const candidates = SPECIES_DATABASE.filter(
+      (sp) => !sp.boatPrimary && (sp.basins[basin] ?? 0) >= 0.35
+    );
+    const scored = candidates
+      .filter((sp) => !isSpeciesClosedOnDate(sp, nowDate).closed)
+      .map((sp) => {
+        if (canUseLiveHour && liveHour) {
+          const s = scoreSpeciesAtHour(sp, liveHour, basin, reliableDepth, []);
+          return { name: sp.nameTr, score: s.score };
+        }
+        const approx = Math.round(((sp.basins[basin] ?? 0.5) * 0.5 + sp.monthlyWeight[monthIdx] * 0.5) * 90);
+        return { name: sp.nameTr, score: approx };
+      })
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 4);
+    return {
+      basin,
+      basinLabel: BASIN_LABELS[basin],
+      topFish: scored,
+    };
+  })();
 
   // Casting Ruler Wind Angle & Distance Calculation
   const rulerStats = (() => {
@@ -459,8 +507,7 @@ export const MapTab: React.FC<MapTabProps> = ({
 
   const handleUseTappedPoint = () => {
     if (!tapped) return;
-    const hasDepth = tapped.depthM !== null;
-    const basin = detectBasin(tapped.lat, tapped.lon, 'auto', hasDepth);
+    const basin = resolveTappedBasin(tapped);
     const spot: Spot = {
       id: `point-${tapped.lat.toFixed(4)}-${tapped.lon.toFixed(4)}`,
       name: tapped.placeName || BASIN_LABELS[basin],
@@ -468,7 +515,7 @@ export const MapTab: React.FC<MapTabProps> = ({
       lat: tapped.lat,
       lon: tapped.lon,
       basin,
-      waterMode: 'auto',
+      waterMode: basin === 'freshwater' ? 'freshwater' : 'auto',
       knownDepthM: tapped.depthM && tapped.depthM >= 2.5 ? tapped.depthM : null,
     };
     onSelectSpot(spot);
@@ -479,8 +526,7 @@ export const MapTab: React.FC<MapTabProps> = ({
     if (!tapped) return;
     triggerHaptic('success');
     const label = saveName.trim() || tapped.placeName || 'Özel Kıyı Merası';
-    const hasDepth = tapped.depthM !== null;
-    const basin = detectBasin(tapped.lat, tapped.lon, 'auto', hasDepth);
+    const basin = resolveTappedBasin(tapped);
     const parsedUserDepth = saveUserDepth ? Number(saveUserDepth) : null;
     const spot: Spot = {
       id: `fav-${Date.now()}`,
@@ -489,7 +535,7 @@ export const MapTab: React.FC<MapTabProps> = ({
       lat: tapped.lat,
       lon: tapped.lon,
       basin,
-      waterMode: 'auto',
+      waterMode: basin === 'freshwater' ? 'freshwater' : 'auto',
       knownDepthM: tapped.depthM && tapped.depthM >= 2.5 ? tapped.depthM : null,
       userDepthM: parsedUserDepth && parsedUserDepth > 0 ? parsedUserDepth : null,
       substrate: saveSubstrate,
@@ -519,12 +565,11 @@ export const MapTab: React.FC<MapTabProps> = ({
 
       {/* Top Floating Controls: 4 Base Maps + Casting Ruler + Layers */}
       <div className="absolute top-3 left-2.5 right-2.5 flex items-center justify-between gap-1.5 pointer-events-none">
-        <div className="pointer-events-auto flex bg-slate-950/90 backdrop-blur-md border border-slate-700/60 rounded-xl p-1 gap-0.5 text-[10px]">
+        <div className="pointer-events-auto flex bg-slate-950/90 backdrop-blur-md border border-slate-700/60 rounded-xl p-1 gap-0.5 text-[11px]">
           {(
             [
               ['satellite', 'Uydu'],
-              ['s2_2025', '2025'],
-              ['osm', 'OSM'],
+              ['street', 'Harita'],
               ['dark', 'Koyu'],
             ] as const
           ).map(([mode, lbl]) => (
@@ -534,7 +579,7 @@ export const MapTab: React.FC<MapTabProps> = ({
                 triggerHaptic('light');
                 setBaseLayer(mode);
               }}
-              className={`px-2 py-1 rounded-lg font-bold transition-colors ${
+              className={`px-2.5 py-1 rounded-lg font-bold transition-colors ${
                 baseLayer === mode ? 'mp-accent-btn' : 'text-slate-300'
               }`}
             >
@@ -641,6 +686,7 @@ export const MapTab: React.FC<MapTabProps> = ({
               { label: 'OpenSeaMap (Fener / Şamandıra)', checked: showSeamark, toggle: () => setShowSeamark((v) => !v) },
               { label: 'Copernicus Su Sıcaklığı (SST)', checked: showSst, toggle: () => setShowSst((v) => !v) },
               { label: 'Copernicus Klorofil (Plankton)', checked: showChl, toggle: () => setShowChl((v) => !v) },
+              { label: '2025 Sentinel-2 (Geniş Kıyı)', checked: showS2Overlay, toggle: () => setShowS2Overlay((v) => !v) },
             ].map((item) => (
               <label key={item.label} className="flex items-center justify-between gap-2 py-1 cursor-pointer">
                 <span className="text-slate-200">{item.label}</span>
@@ -649,9 +695,9 @@ export const MapTab: React.FC<MapTabProps> = ({
             ))}
           </div>
 
-          {baseLayer === 's2_2025' && (
+          {showS2Overlay && (
             <p className="text-[10px] text-emerald-300 bg-emerald-950/40 rounded-lg p-2">
-              2025 Sentinel-2 uydu mozaiği: yeni sahil dolgularını ve güncel kıyı çizgisini gösterir (10 m çözünürlük).
+              Sentinel-2 2025 (10 m çözünürlük) geniş açıda yeni kıyı dolgularını görmek içindir; çok yaklaşınca bulanıklaşır.
             </p>
           )}
         </div>
@@ -679,13 +725,9 @@ export const MapTab: React.FC<MapTabProps> = ({
                     </span>
                   </div>
                 ) : (
-                  <div>
-                    <div className="text-xs font-bold text-amber-200">
-                      Kıyı / Liman İçi (Uydu ızgarası net ölçemez)
-                    </div>
-                    <p className="text-[10px] text-slate-400 font-normal mt-0.5">
-                      Ücretsiz batimetri ~450 m kareyi ortalar; gerçek kıyı derinliğini aşağıdan “Kaydet” ile kendin girebilirsin.
-                    </p>
+                  <div className="text-xs font-semibold text-cyan-200">
+                    {tappedPreview?.basinLabel ?? 'Kıyı Şeridi'} •{' '}
+                    {tappedPreview?.basin === 'freshwater' ? 'Göl / Baraj Kıyısı' : 'Kıyı / Sığ Hat'}
                   </div>
                 )}
               </div>
@@ -694,6 +736,25 @@ export const MapTab: React.FC<MapTabProps> = ({
               <X className="w-4 h-4" />
             </button>
           </div>
+
+          {/* Instant Expected Shore Species at This Tapped Spot */}
+          {tappedPreview && tappedPreview.topFish.length > 0 && !showSaveForm && (
+            <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-2.5 py-2 space-y-1">
+              <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                <Fish className="w-3 h-3" /> Bu Merada Öne Çıkan Kıyı Türleri
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {tappedPreview.topFish.map((f) => (
+                  <span
+                    key={f.name}
+                    className="text-[11px] px-2 py-0.5 rounded-lg bg-slate-800 text-slate-100 border border-slate-700 font-medium"
+                  >
+                    {f.name} <span className="text-emerald-400 font-bold">%{f.score}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
 
           {showSaveForm ? (
             <div className="space-y-2 pt-1 border-t border-slate-800 text-xs">

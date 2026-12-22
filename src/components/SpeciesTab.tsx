@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -22,6 +22,8 @@ interface SpeciesTabProps {
   selectedHourIdx: number;
   speciesRanking: SpeciesPrediction[];
   showBoatSpecies: boolean;
+  closeModalSignal?: number;
+  onDetailModalChange?: (open: boolean) => void;
   onToggleBoatSpecies: () => void;
   onSelectDay: (dayIdx: number) => void;
   onSelectHour: (hourIdx: number) => void;
@@ -31,26 +33,28 @@ interface SpeciesTabProps {
 type FilterMode = 'all' | 'open_only' | 'high_only';
 
 function scoreBadgeStyle(score: number): string {
-  if (score >= 76) return 'bg-emerald-500/18 text-emerald-300 border-emerald-500/35';
-  if (score >= 58) return 'bg-cyan-500/18 text-cyan-300 border-cyan-500/35';
-  if (score >= 42) return 'bg-amber-500/18 text-amber-300 border-amber-500/35';
-  return 'bg-slate-700/40 text-slate-300 border-slate-600/40';
+  if (score >= 76) return 'bg-emerald-500/22 text-emerald-200 border-emerald-400/45';
+  if (score >= 58) return 'bg-cyan-500/22 text-cyan-200 border-cyan-400/45';
+  if (score >= 42) return 'bg-amber-500/22 text-amber-200 border-amber-400/45';
+  return 'bg-white/8 text-[var(--text-secondary)] border-white/15';
 }
 
 function barHex(score: number): string {
-  if (score >= 76) return '#34d399';
-  if (score >= 58) return '#22d3ee';
-  if (score >= 42) return '#fbbf24';
-  return '#f87171';
+  if (score >= 76) return '#10f0a0';
+  if (score >= 58) return '#00e5ff';
+  if (score >= 42) return '#ffc83d';
+  return '#ff5c77';
 }
 
-export const SpeciesTab: React.FC<SpeciesTabProps> = ({
+export const SpeciesTab: React.FC<SpeciesTabProps> = React.memo(({
   bundle,
   activeDay,
   selectedDayIdx,
   selectedHourIdx,
   speciesRanking,
   showBoatSpecies,
+  closeModalSignal,
+  onDetailModalChange,
   onToggleBoatSpecies,
   onSelectDay,
   onSelectHour,
@@ -59,6 +63,14 @@ export const SpeciesTab: React.FC<SpeciesTabProps> = ({
   const [filter, setFilter] = useState<FilterMode>('all');
   const [detailSpecies, setDetailSpecies] = useState<SpeciesPrediction | null>(null);
   const [modalHourIdx, setModalHourIdx] = useState<number>(0);
+
+  useEffect(() => {
+    onDetailModalChange?.(Boolean(detailSpecies));
+  }, [detailSpecies, onDetailModalChange]);
+
+  useEffect(() => {
+    if (closeModalSignal) setDetailSpecies(null);
+  }, [closeModalSignal]);
 
   const hour = activeDay.hours[selectedHourIdx] ?? activeDay.hours[0];
 
@@ -339,11 +351,13 @@ export const SpeciesTab: React.FC<SpeciesTabProps> = ({
                           {hs.score}
                         </span>
                         <div
-                          className="w-4 rounded-t-md transition-all duration-300"
+                          className="w-4 rounded-t-md animate-bar-rise"
                           style={{
                             height: `${barH}px`,
-                            background: `linear-gradient(180deg, ${c} 0%, ${c}55 100%)`,
-                            opacity: isPicked ? 1 : 0.72,
+                            animationDelay: `${Math.min(idx, 12) * 16}ms`,
+                            background: `linear-gradient(180deg, ${c} 0%, ${c}66 100%)`,
+                            boxShadow: isPicked ? `0 0 12px ${c}88` : 'none',
+                            opacity: isPicked ? 1 : 0.8,
                           }}
                         />
                         <span className="text-[9px] text-[var(--text-secondary)] mt-1">
@@ -401,4 +415,4 @@ export const SpeciesTab: React.FC<SpeciesTabProps> = ({
         )}
     </div>
   );
-};
+});

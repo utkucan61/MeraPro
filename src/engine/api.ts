@@ -454,37 +454,11 @@ function cacheKeyForSpot(lat: number, lon: number): string {
   return `${lat.toFixed(2)},${lon.toFixed(2)}`;
 }
 
-export async function loadForecastForSpot(spot: Spot): Promise<ForecastBundle> {
-  const key = cacheKeyForSpot(spot.lat, spot.lon);
-  const cached = getCachedRawForecast(key);
-
-  let raw: RawForecastCache;
-  let fromCache = false;
-
-  try {
-    const [{ weatherHours, marineHours }, depthSample] = await Promise.all([
-      fetchRawWeatherAndMarine(spot.lat, spot.lon),
-      spot.waterMode === 'freshwater'
-        ? Promise.resolve(spot.knownDepthM ?? null)
-        : fetchPointDepthM(spot.lat, spot.lon).then((d) => d ?? spot.knownDepthM ?? null),
-    ]);
-    raw = {
-      fetchedAt: Date.now(),
-      weatherHours,
-      marineHours,
-      depthM: depthSample,
-    };
-    saveCachedRawForecast(key, raw);
-    fromCache = false;
-  } catch (err) {
-    if (cached) {
-      raw = cached;
-      fromCache = true;
-    } else {
-      throw err;
-    }
-  }
-
+function buildBundleFromRaw(
+  spot: Spot,
+  raw: RawForecastCache,
+  fromCache: boolean
+): ForecastBundle {
   const hasMarineData = raw.marineHours.some(
     (m) => m.sstC !== null || m.waveHeightM !== null
   );
@@ -496,10 +470,17 @@ export async function loadForecastForSpot(spot: Spot): Promise<ForecastBundle> {
       : detectBasin(spot.lat, spot.lon, spot.waterMode ?? 'auto', hasMarineData);
 
   const isFreshwater = basin === 'freshwater';
+  // Filter coarse EMODnet < 2.5m coastal cells (harbor/shore distortion), while always trusting userDepthM
+  const reliableRawDepth =
+    raw.depthM !== null && raw.depthM >= 2.5 ? raw.depthM : null;
+  const reliableKnownDepth =
+    spot.knownDepthM !== undefined && spot.knownDepthM !== null && spot.knownDepthM >= 2.5
+      ? spot.knownDepthM
+      : null;
   const depthM =
     typeof spot.userDepthM === 'number' && spot.userDepthM > 0
       ? spot.userDepthM
-      : spot.knownDepthM ?? raw.depthM;
+      : reliableKnownDepth ?? reliableRawDepth;
 
   const { hours, days, solunarByDate } = buildHourlyConditions(
     spot.lat,
@@ -521,4 +502,54 @@ export async function loadForecastForSpot(spot: Spot): Promise<ForecastBundle> {
     days,
     solunarByDate,
   };
+}
+
+/**
+ * Synchronous 0ms cache lookup so the UI renders immediately on app launch
+ * while live data silently refreshes in the background.
+ */
+export function getInstantCachedBundle(spot: Spot): ForecastBundle | null {
+  const key = cacheKeyForSpot(spot.lat, spot.lon);
+  const cached = getCachedRawForecast(key);
+  if (!cached) return null;
+  // Only show instant snapshot if < 24h old and still has future hours
+  if (Date.now() - cached.fetchedAt > 24 * 3600 * 1000) return null;
+  const bundle = buildBundleFromRaw(spot, cached, true);
+  return bundle.hours.length > 0 ? bundle : null;
+}
+
+export async function loadForecastForSpot(spot: Spot): Promise<ForecastBundle> {
+  const key = cacheKeyForSpot(spot.lat, spot.lon);
+  const cached = getCachedRawForecast(key);
+
+  let raw: RawForecastCache;
+  let fromCache = false;
+
+  try {
+    const [{ weatherHours, marineHours }, depthSample] = await Promise.all([
+      fetchRawWeatherAndMarine(spot.lat, spot.lon),
+      spot.waterMode === 'freshwater'
+        ? Promise.resolve(spot.knownDepthM ?? null)
+        : fetchPointDepthM(spot.lat, spot.lon).then((d) =>
+            d !== null && d >= 2.5 ? d : spot.knownDepthM ?? null
+          ),
+    ]);
+    raw = {
+      fetchedAt: Date.now(),
+      weatherHours,
+      marineHours,
+      depthM: depthSample,
+    };
+    saveCachedRawForecast(key, raw);
+    fromCache = false;
+  } catch (err) {
+    if (cached) {
+      raw = cached;
+      fromCache = true;
+    } else {
+      throw err;
+    }
+  }
+
+  return buildBundleFromRaw(spot, raw, fromCache);
 }

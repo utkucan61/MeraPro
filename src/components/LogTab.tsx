@@ -104,6 +104,15 @@ export const LogTab: React.FC<LogTabProps> = ({
     return local.length > 0 ? local : SPECIES_DATABASE.slice(0, 5);
   }, [bundle?.basin]);
 
+  // Always show local top-5 shore species PLUS any extra species the user added from the dropdown!
+  const displayedCounterSpecies = useMemo(() => {
+    const seen = new Set(quickCounterSpecies.map((s) => s.id));
+    const extras = Object.keys(session?.counts ?? {})
+      .filter((id) => !seen.has(id))
+      .map((id) => SPECIES_DATABASE.find((s) => s.id === id))
+      .filter((s): s is NonNullable<typeof s> => Boolean(s));
+    return [...quickCounterSpecies, ...extras];
+  }, [quickCounterSpecies, session?.counts]);
   const adjustSessionCount = (spId: string, delta: number) => {
     triggerHaptic(delta > 0 ? 'light' : 'medium');
     setSession((prev) => {
@@ -335,9 +344,9 @@ export const LogTab: React.FC<LogTabProps> = ({
 
         {session && (
           <div className="space-y-2 pt-1 animate-tab-in">
-            {/* Quick +1 / -1 rows for local shore species */}
+            {/* Quick +1 / -1 rows for local shore species + any extra added species */}
             <div className="space-y-1.5">
-              {quickCounterSpecies.map((sp) => {
+              {displayedCounterSpecies.map((sp) => {
                 const cnt = session.counts[sp.id] ?? 0;
                 const cap = LEGAL_COUNT_CAPS[sp.id];
                 const atLimit = cap !== undefined && cnt >= cap;
@@ -364,14 +373,19 @@ export const LogTab: React.FC<LogTabProps> = ({
                       <button
                         onClick={() => adjustSessionCount(sp.id, -1)}
                         disabled={cnt === 0}
-                        className="w-7 h-7 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center disabled:opacity-35"
+                        className="w-7 h-7 rounded-lg bg-white/10 border border-white/15 flex items-center justify-center disabled:opacity-35 active:scale-90 transition-transform"
                       >
                         <Minus className="w-3.5 h-3.5" />
                       </button>
-                      <span className="w-5 text-center font-extrabold text-sm">{cnt}</span>
+                      <span
+                        key={`${sp.id}-${cnt}`}
+                        className="w-6 text-center font-black text-sm animate-pop"
+                      >
+                        {cnt}
+                      </span>
                       <button
                         onClick={() => adjustSessionCount(sp.id, 1)}
-                        className="w-7 h-7 rounded-lg mp-accent-btn flex items-center justify-center"
+                        className="w-7 h-7 rounded-lg mp-accent-btn flex items-center justify-center active:scale-90 transition-transform"
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
