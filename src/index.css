@@ -1,0 +1,92 @@
+@import "tailwindcss";
+@import "maplibre-gl/dist/maplibre-gl.css";
+
+:root,
+[data-theme="ocean"] {
+  --bg-app: #07111f;
+  --bg-card: #0e1c30;
+  --bg-card-2: #142640;
+  --border-subtle: rgba(148, 163, 184, 0.16);
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --accent: #22d3ee;
+  --accent-strong: #06b6d4;
+  --good: #34d399;
+  --warn: #fbbf24;
+  --bad: #f87171;
+}
+
+/* Gece Avı Kırmızı Işık Modu — karanlıkta göz adaptasyonunu korur */
+[data-theme="night"] {
+  --bg-app: #090304;
+  --bg-card: #160709;
+  --bg-card-2: #220b0e;
+  --border-subtle: rgba(239, 68, 68, 0.25);
+  --text-primary: #fca5a5;
+  --text-secondary: #b91c1c;
+  --accent: #ef4444;
+  --accent-strong: #dc2626;
+  --good: #f87171;
+  --warn: #fb923c;
+  --bad: #dc2626;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+
+.mp-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+}
+
+.mp-card-soft {
+  background-color: var(--bg-card-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+}
+
+.safe-top {
+  padding-top: max(env(safe-area-inset-top), 10px);
+}
+
+.safe-bottom {
+  padding-bottom: max(env(safe-area-inset-bottom), 10px);
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 999px;
+}
+
+/* MapLibre night mode red filter so satellite doesn't blind night anglers */
+[data-theme="night"] .maplibregl-canvas {
+  filter: sepia(1) hue-rotate(-52deg) saturate(2.5) brightness(0.65);
+}
+
+.maplibregl-ctrl-attrib {
+  font-size: 9px !important;
+  background: rgba(7, 17, 31, 0.72) !important;
+  color: #94a3b8 !important;
+}
+.maplibregl-ctrl-attrib a {
+  color: #38bdf8 !important;
+}

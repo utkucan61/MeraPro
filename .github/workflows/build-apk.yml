@@ -1,0 +1,130 @@
+name: Build MeraPro Android APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Run core engine unit tests
+        run: npm run test
+
+      - name: Build web bundle (Vite)
+        run: npm run build
+
+      - name: Add Capacitor Android platform
+        run: npx cap add android
+
+      - name: Configure Android manifest, versioning, and signing
+        run: node scripts/configure-android.mjs
+
+      - name: Generate custom MeraPro launcher icons from SVG
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq librsvg2-bin
+          declare -A SIZES=( ["mdpi"]=48 ["hdpi"]=72 ["xhdpi"]=96 ["xxhdpi"]=144 ["xxxhdpi"]=192 )
+          declare -A FG_SIZES=( ["mdpi"]=108 ["hdpi"]=162 ["xhdpi"]=216 ["xxhdpi"]=324 ["xxxhdpi"]=432 )
+          for dpi in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            DIR="android/app/src/main/res/mipmap-$dpi"
+            mkdir -p "$DIR"
+            rsvg-convert -w ${SIZES[$dpi]} -h ${SIZES[$dpi]} public/icon.svg -o "$DIR/ic_launcher.png"
+            cp "$DIR/ic_launcher.png" "$DIR/ic_launcher_round.png"
+            rsvg-convert -w ${FG_SIZES[$dpi]} -h ${FG_SIZES[$dpi]} public/icon.svg -o "$DIR/ic_launcher_foreground.png"
+          done
+
+      - name: Sync Capacitor Android plugins & assets
+        run: npx cap sync android
+
+      - name: Cache persistent personal release keystore (so updates install seamlessly)
+        id: keystore-cache
+        uses: actions/cache@v4
+        with:
+          path: .keystore
+          key: merapro-release-keystore-v1
+
+      - name: Ensure release signing keystore exists
+        run: |
+          mkdir -p .keystore
+          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > .keystore/merapro-release.jks
+            echo "Loaded keystore from GitHub Secret."
+          elif [ ! -f .keystore/merapro-release.jks ]; then
+            keytool -genkeypair -v \
+              -keystore .keystore/merapro-release.jks \
+              -alias merapro \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass merapro2026 -keypass merapro2026 \
+              -dname "CN=MeraPro, OU=Personal, O=MeraPro, L=Istanbul, C=TR"
+            echo "Generated new persistent release keystore."
+          else
+            echo "Reusing cached release keystore."
+          fi
+
+      - name: Build Signed Release APK
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/.keystore/merapro-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'merapro2026' }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'merapro' }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'merapro2026' }}
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Prepare & verify final APK
+        run: |
+          APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+          ls -lh "$APK_SRC"
+          cp "$APK_SRC" "MeraPro-v1.0.${GITHUB_RUN_NUMBER}.apk"
+          cp "$APK_SRC" "MeraPro-latest.apk"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "MeraPro-latest.apk"
+          fi
+
+      - name: Upload APK as Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeraPro-APK-v1.0.${{ github.run_number }}
+          path: |
+            MeraPro-v1.0.${{ github.run_number }}.apk
+            MeraPro-latest.apk
+          retention-days: 90
+
+      - name: Publish APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" \
+            "MeraPro-v1.0.${GITHUB_RUN_NUMBER}.apk" \
+            "MeraPro-latest.apk" \
+            --title "MeraPro $TAG (Android APK)" \
+            --notes "Otomatik GitHub bulut derlemesi. Telefondan **MeraPro-latest.apk** dosyasını indirip doğrudan kurabilirsiniz." \
+            --latest

@@ -1,0 +1,16 @@
+{
+  "name": "MeraPro",
+  "short_name": "MeraPro",
+  "description": "Türkiye deniz ve tatlı su balıkçılığı için bilimsel saatlik tahmin, derinlik haritası ve dinamik takım/yem rehberi.",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#07111f",
+  "theme_color": "#07111f",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
