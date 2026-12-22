@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
+  CheckCircle2,
   Compass,
   Fish,
   Link2,
@@ -9,17 +10,25 @@ import {
   Scale,
   ShieldCheck,
   Sparkles,
+  Utensils,
   Wrench,
 } from 'lucide-react';
 import { FISHING_KNOTS } from '../data/knots.ts';
 import { SPECIES_DATABASE } from '../data/species.ts';
+import {
+  matchSpeciesToUserGear,
+  SUBSTRATE_LABELS,
+  USER_BAIT_OPTIONS,
+} from '../engine/baitMatcher.ts';
 import { buildDynamicRigAdvice, STYLE_LABELS } from '../engine/rigAdvisor.ts';
 import { triggerHaptic } from '../utils/haptics.ts';
 import type {
+  CatchEntry,
   DayGroup,
   FishingStyle,
   ForecastBundle,
   SpeciesPrediction,
+  SubstrateType,
 } from '../types/index.ts';
 
 interface AdviceTabProps {
@@ -27,6 +36,7 @@ interface AdviceTabProps {
   activeDay: DayGroup;
   selectedHourIdx: number;
   daySpeciesRanking: SpeciesPrediction[];
+  catches: CatchEntry[];
   showBoatSpecies: boolean;
   selectedSpeciesId: string;
   onSelectSpeciesId: (id: string) => void;
@@ -151,13 +161,21 @@ export const AdviceTab: React.FC<AdviceTabProps> = ({
   activeDay,
   selectedHourIdx,
   daySpeciesRanking,
+  catches,
   showBoatSpecies,
   selectedSpeciesId,
   onSelectSpeciesId,
 }) => {
-  const [subTab, setSubTab] = useState<'rig' | 'knots'>('rig');
+  const [subTab, setSubTab] = useState<'rig' | 'my_bait' | 'knots'>('rig');
   const [showAllSpecies, setShowAllSpecies] = useState(false);
   const [selectedStyle, setSelectedStyle] = useState<FishingStyle>('shore_bait');
+
+  // Reverse "Elimdeki Yeme Göre" state
+  const [pickedBaitId, setPickedBaitId] = useState<string>('chicken_heart_liver');
+  const [pickedSubstrate, setPickedSubstrate] = useState<SubstrateType>(
+    bundle.spot.substrate ?? 'sandy'
+  );
+  const [pickedGearStyle, setPickedGearStyle] = useState<FishingStyle>('shore_bait');
 
   const hour = activeDay.hours[selectedHourIdx] ?? activeDay.hours[0];
 
@@ -191,33 +209,202 @@ export const AdviceTab: React.FC<AdviceTabProps> = ({
     return buildDynamicRigAdvice(activeSpecies, effectiveStyle, hour, bundle.depthM);
   }, [activeSpecies, effectiveStyle, hour, bundle.depthM]);
 
+  const baitMatch = useMemo(() => {
+    if (!hour) return null;
+    return matchSpeciesToUserGear(
+      pickedBaitId,
+      pickedSubstrate,
+      pickedGearStyle,
+      hour,
+      bundle.basin,
+      bundle.depthM,
+      catches,
+      showBoatSpecies
+    );
+  }, [
+    pickedBaitId,
+    pickedSubstrate,
+    pickedGearStyle,
+    hour,
+    bundle.basin,
+    bundle.depthM,
+    catches,
+    showBoatSpecies,
+  ]);
+
   return (
     <div className="space-y-3.5 pb-6">
-      {/* Clean Top Mode Switch: Takım & Yem vs Offline Düğüm Rehberi */}
-      <div className="grid grid-cols-2 gap-1.5 mp-card p-1.5">
+      {/* Clean 3-Mode Top Switch: Takım & Yem | Elimdeki Yeme Göre | Düğüm Rehberi */}
+      <div className="grid grid-cols-3 gap-1 mp-card p-1.5">
         <button
           onClick={() => {
             triggerHaptic('light');
             setSubTab('rig');
           }}
-          className={`py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+          className={`py-2 px-1 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all ${
             subTab === 'rig' ? 'mp-accent-btn' : 'text-[var(--text-secondary)]'
           }`}
         >
-          <Wrench className="w-3.5 h-3.5" /> Takım & Yem
+          <Wrench className="w-3.5 h-3.5 shrink-0" /> Takım
+        </button>
+        <button
+          onClick={() => {
+            triggerHaptic('light');
+            setSubTab('my_bait');
+          }}
+          className={`py-2 px-1 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all ${
+            subTab === 'my_bait' ? 'mp-accent-btn' : 'text-[var(--text-secondary)]'
+          }`}
+        >
+          <Utensils className="w-3.5 h-3.5 shrink-0" /> Yemime Göre
         </button>
         <button
           onClick={() => {
             triggerHaptic('light');
             setSubTab('knots');
           }}
-          className={`py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+          className={`py-2 px-1 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all ${
             subTab === 'knots' ? 'mp-accent-btn' : 'text-[var(--text-secondary)]'
           }`}
         >
-          <Link2 className="w-3.5 h-3.5" /> Düğüm Rehberi (5)
+          <Link2 className="w-3.5 h-3.5 shrink-0" /> Düğüm (5)
         </button>
       </div>
+
+      {/* REVERSE "ELİMDEKİ YEME GÖRE" ADVISOR SUB-TAB */}
+      {subTab === 'my_bait' && baitMatch && hour && (
+        <div className="space-y-3.5 animate-tab-in">
+          <div className="mp-card p-3.5 space-y-3">
+            <div>
+              <h2 className="text-sm font-extrabold">Elimdeki Yeme & Zemine Göre Tahmin</h2>
+              <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                Yanında olan yemi ve kıyı zeminini seç; canlı havayla eşleştirip çıkabilecek balıkları bulalım.
+              </p>
+            </div>
+
+            <div className="space-y-2 text-xs">
+              <div>
+                <label className="text-[11px] text-[var(--text-secondary)] font-semibold block mb-1">
+                  1. Elindeki Yem / Sahte
+                </label>
+                <select
+                  value={pickedBaitId}
+                  onChange={(e) => {
+                    triggerHaptic('light');
+                    const nextId = e.target.value;
+                    setPickedBaitId(nextId);
+                    const opt = USER_BAIT_OPTIONS.find((b) => b.id === nextId);
+                    if (opt) setPickedGearStyle(opt.preferredStyle);
+                  }}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-semibold"
+                >
+                  {USER_BAIT_OPTIONS.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[11px] text-[var(--text-secondary)] font-semibold block mb-1">
+                    2. Dip Zemini
+                  </label>
+                  <select
+                    value={pickedSubstrate}
+                    onChange={(e) => {
+                      triggerHaptic('light');
+                      setPickedSubstrate(e.target.value as SubstrateType);
+                    }}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-white"
+                  >
+                    {Object.entries(SUBSTRATE_LABELS).map(([k, lbl]) => (
+                      <option key={k} value={k}>
+                        {lbl}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-[11px] text-[var(--text-secondary)] font-semibold block mb-1">
+                    3. Olta Stili
+                  </label>
+                  <select
+                    value={pickedGearStyle}
+                    onChange={(e) => {
+                      triggerHaptic('light');
+                      setPickedGearStyle(e.target.value as FishingStyle);
+                    }}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-white"
+                  >
+                    <option value="shore_bait">Kıyı Yemli / 3’lü Dip</option>
+                    <option value="spin">Spin / At-Çek</option>
+                    <option value="lrf">LRF (Hafif)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Dynamic Bait & Substrate Strategy Box */}
+          <div className="mp-card p-3.5 border-[var(--border-accent)] space-y-2 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-[var(--accent)]">Önerilen Ağırlık</span>
+              <span className="font-extrabold text-sm">{baitMatch.generalWeightText}</span>
+            </div>
+            <p className="text-slate-200 leading-relaxed">{baitMatch.tacticalSummary}</p>
+          </div>
+
+          {/* Ranked Species Matching This Exact Bait */}
+          <div className="space-y-2">
+            <div className="text-[11px] uppercase tracking-wider text-[var(--text-secondary)] font-bold px-1">
+              Bu Yem & Zeminde En Yüksek Şanslı Türler ({activeDay.shortLabel} {hour.time.slice(11, 16)})
+            </div>
+
+            {baitMatch.matches.length === 0 ? (
+              <div className="mp-card p-4 text-xs text-[var(--text-secondary)] text-center">
+                Bu yem seçili deniz havzasındaki kıyı türleriyle düşük eşleşiyor; başka bir yem veya stil dene.
+              </div>
+            ) : (
+              baitMatch.matches.map((m, idx) => (
+                <button
+                  key={m.species.id}
+                  onClick={() => {
+                    triggerHaptic('light');
+                    onSelectSpeciesId(m.species.id);
+                    setSubTab('rig');
+                  }}
+                  className={`w-full mp-card p-3 text-left flex items-center justify-between gap-2 active:scale-[0.99] transition-transform ${
+                    m.isClosedToday ? 'border-rose-500/40 bg-rose-950/20' : ''
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-[var(--accent)]">#{idx + 1}</span>
+                      <span className="font-bold text-sm truncate">{m.species.nameTr}</span>
+                      {m.substrateMatch && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 flex items-center gap-0.5">
+                          <CheckCircle2 className="w-2.5 h-2.5" /> Zemin uyumlu
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                      Yem uyumu %{m.baitFitPct} • {m.recommendedWeight}
+                      {m.isClosedToday ? ' • AV YASAĞI!' : ''}
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-lg font-black text-emerald-400">%{m.matchScore}</div>
+                    <div className="text-[10px] text-[var(--accent)]">Takım →</div>
+                  </div>
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
 
       {/* OFFLINE KNOT GUIDE SUB-TAB */}
       {subTab === 'knots' && (

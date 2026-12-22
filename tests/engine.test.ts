@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { TURKISH_DISTRICTS } from '../src/data/districts.ts';
 import { FISHING_KNOTS } from '../src/data/knots.ts';
 import { SPECIES_DATABASE, isSpeciesClosedOnDate } from '../src/data/species.ts';
+import { matchSpeciesToUserGear } from '../src/engine/baitMatcher.ts';
 import { detectBasin, getCoastalWindEffect, getTurkishWindRose } from '../src/engine/basin.ts';
 import { buildDayPlanBriefing } from '../src/engine/planner.ts';
 import { buildDynamicRigAdvice, buildHourlyFishTip } from '../src/engine/rigAdvisor.ts';
@@ -275,6 +276,23 @@ test('Dynamic Rig Advisor adjusts weight and lure color dynamically', () => {
   assert.ok(tip.headline.includes('Lüfer'));
   assert.ok(tip.quickPick.length > 5);
   assert.equal(FISHING_KNOTS.length, 5);
+
+  // 7. Reverse Bait Matcher ("Elimdeki Yeme Göre": Tuzlu Tavuk Ciğeri/Yüreği + Kumluk in Black Sea)
+  const bm = matchSpeciesToUserGear(
+    'chicken_heart_liver',
+    'sandy',
+    'shore_bait',
+    hCalm,
+    'black_sea',
+    4,
+    [],
+    false
+  );
+  assert.ok(bm.matches.length >= 4, 'Expected multiple Black Sea matches for chicken heart/liver');
+  assert.ok(
+    bm.matches.some((m) => m.species.id === 'barbun' || m.species.id === 'minekop' || m.species.id === 'istavrit'),
+    'Expected authentic Black Sea sandy targets'
+  );
 });
 
 console.log(`\nALL ${passed} V2.0 TESTS PASSED!`);

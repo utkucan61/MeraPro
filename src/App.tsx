@@ -66,7 +66,9 @@ const THEME_OPTIONS: { id: AppTheme; label: string; bg: string; swatch: string }
 
 export default function App() {
   const [tab, setTab] = useState<TabId>('forecast');
+  const [tabDir, setTabDir] = useState<'none' | 'right' | 'left'>('none');
   const [mapEverOpened, setMapEverOpened] = useState(false);
+  const swipeStartRef = useRef<{ x: number; y: number; blocked: boolean } | null>(null);
 
   const [theme, setTheme] = useState<AppTheme>(() => getSavedTheme());
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
@@ -272,9 +274,51 @@ export default function App() {
       bundle.basin,
       bundle.depthM,
       catches,
-      showBoatSpecies
+      showBoatSpecies,
+      activeSpot.substrate
     );
-  }, [bundle, activeDay, selectedHourIdx, catches, showBoatSpecies]);
+  }, [bundle, activeDay, selectedHourIdx, catches, showBoatSpecies, activeSpot.substrate]);
+
+  const switchTab = useCallback(
+    (nextTab: TabId) => {
+      if (nextTab === tab) return;
+      const curIdx = TABS.findIndex((t) => t.id === tab);
+      const nextIdx = TABS.findIndex((t) => t.id === nextTab);
+      setTabDir(nextIdx > curIdx ? 'right' : 'left');
+      setThemeMenuOpen(false);
+      setTab(nextTab);
+    },
+    [tab]
+  );
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (tab === 'map' || e.touches.length !== 1) return;
+    const target = e.target as HTMLElement | null;
+    const insideHScroll = Boolean(target?.closest('.overflow-x-auto, input, select, textarea'));
+    swipeStartRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+      blocked: insideHScroll,
+    };
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    const start = swipeStartRef.current;
+    swipeStartRef.current = null;
+    if (!start || start.blocked || tab === 'map' || e.changedTouches.length !== 1) return;
+    const dx = e.changedTouches[0].clientX - start.x;
+    const dy = e.changedTouches[0].clientY - start.y;
+    if (Math.abs(dx) < 68 || Math.abs(dx) < Math.abs(dy) * 1.65) return;
+
+    const curIdx = TABS.findIndex((t) => t.id === tab);
+    if (dx < 0 && curIdx < TABS.length - 1) {
+      triggerHaptic('light');
+      switchTab(TABS[curIdx + 1].id);
+    } else if (dx > 0 && curIdx > 0) {
+      triggerHaptic('light');
+      switchTab(TABS[curIdx - 1].id);
+    }
+  };
 
   useEffect(() => {
     if (daySpeciesRanking.length === 0) return;
@@ -304,8 +348,23 @@ export default function App() {
 
   const handleJumpToAdvice = (speciesId: string) => {
     setSelectedSpeciesId(speciesId);
-    setTab('advice');
+    switchTab('advice');
   };
+
+  const currentLiveHour = activeDay?.hours[selectedHourIdx] ?? bundle?.hours[0] ?? null;
+  const liveWindForMap = currentLiveHour
+    ? {
+        speedKmh: currentLiveHour.windSpeedKmh,
+        dirDeg: currentLiveHour.windDirDeg,
+        roseTr: currentLiveHour.windRoseTr,
+      }
+    : null;
+  const tabAnimClass =
+    tabDir === 'right'
+      ? 'slide-from-right'
+      : tabDir === 'left'
+      ? 'slide-from-left'
+      : 'animate-tab-in';
 
   const fetchedTimeLabel = bundle
     ? `${String(new Date(bundle.fetchedAt).getHours()).padStart(2, '0')}:${String(
@@ -414,8 +473,12 @@ export default function App() {
         )}
       </header>
 
-      {/* Main Content */}
-      <main className="flex-1 w-full max-w-xl mx-auto px-3.5 pt-3.5 pb-20">
+      {/* Main Content (Swipe left/right between screens smoothly) */}
+      <main
+        className="flex-1 w-full max-w-xl mx-auto px-3.5 pt-3.5 pb-20"
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+      >
         {error && (
           <div className="mp-card p-4 text-center space-y-2.5 mb-3 border-rose-500/35">
             <p className="text-xs text-rose-300 break-words">{error}</p>
@@ -465,11 +528,12 @@ export default function App() {
 
         {/* Persistent Memory-Cached MapTab (opens in 0ms on subsequent visits, saves mobile data!) */}
         {mapEverOpened && (
-          <div className={tab === 'map' ? 'block animate-tab-in' : 'hidden'}>
+          <div className={tab === 'map' ? `block ${tabAnimClass}` : 'hidden'}>
             <MapTab
               visible={tab === 'map'}
               activeSpot={activeSpot}
               favorites={favorites}
+              liveWind={liveWindForMap}
               onSelectSpot={handleSelectSpot}
               onSaveFavorite={(sp) => setFavorites(saveFavoriteSpot(sp))}
             />
@@ -477,7 +541,7 @@ export default function App() {
         )}
 
         {tab !== 'map' && (
-          <div key={`${tab}-${selectedDayIdx}`} className="animate-tab-in">
+          <div key={`${tab}-${selectedDayIdx}`} className={tabAnimClass}>
             {tab === 'forecast' && bundle && activeDay && (
               <ForecastTab
                 bundle={bundle}
@@ -487,7 +551,7 @@ export default function App() {
                 onSelectDay={handleSelectDay}
                 onSelectHour={setSelectedHourIdx}
                 onSelectSpeciesForAdvice={handleJumpToAdvice}
-                onOpenSpeciesTab={() => setTab('species')}
+                onOpenSpeciesTab={() => switchTab('species')}
               />
             )}
 
@@ -512,6 +576,7 @@ export default function App() {
                 activeDay={activeDay}
                 selectedHourIdx={selectedHourIdx}
                 daySpeciesRanking={daySpeciesRanking}
+                catches={catches}
                 showBoatSpecies={showBoatSpecies}
                 selectedSpeciesId={selectedSpeciesId}
                 onSelectSpeciesId={setSelectedSpeciesId}
@@ -556,8 +621,7 @@ export default function App() {
                   key={id}
                   onClick={() => {
                     triggerHaptic('light');
-                    setThemeMenuOpen(false);
-                    setTab(id);
+                    switchTab(id);
                   }}
                   className={`relative z-10 flex flex-col items-center justify-center py-1.5 rounded-2xl transition-all duration-200 ${
                     active ? 'text-[var(--accent)] scale-[1.04]' : 'text-[var(--text-secondary)]'

@@ -2,28 +2,33 @@ import React, { useEffect, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import {
   BookmarkPlus,
+  Camera,
   Compass,
   ExternalLink,
   Layers,
   Loader2,
   MapPin,
   Navigation,
+  Ruler,
+  Satellite,
   X,
 } from 'lucide-react';
 import { fetchPointDepthM, reverseGeocodeTurkish } from '../engine/api.ts';
+import { SUBSTRATE_LABELS } from '../engine/baitMatcher.ts';
 import { BASIN_LABELS, detectBasin } from '../engine/basin.ts';
 import { triggerHaptic } from '../utils/haptics.ts';
-import type { Spot } from '../types/index.ts';
+import type { Spot, SubstrateType } from '../types/index.ts';
 
 interface MapTabProps {
   visible: boolean;
   activeSpot: Spot;
   favorites: Spot[];
+  liveWind?: { speedKmh: number; dirDeg: number; roseTr: string } | null;
   onSelectSpot: (spot: Spot) => void;
   onSaveFavorite: (spot: Spot) => void;
 }
 
-type BaseMapMode = 'satellite' | 'osm' | 'dark';
+type BaseMapMode = 'satellite' | 's2_2025' | 'osm' | 'dark';
 
 interface TappedPoint {
   lat: number;
@@ -34,9 +39,16 @@ interface TappedPoint {
   regionLabel: string | null;
 }
 
+interface RulerState {
+  start: { lat: number; lon: number } | null;
+  end: { lat: number; lon: number } | null;
+}
+
 const TILE_URLS = {
   satellite:
     'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+  s2_2025:
+    'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/GoogleMapsCompatible/{z}/{y}/{x}.jpg',
   esriLabels:
     'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
   osm: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
@@ -49,10 +61,60 @@ const TILE_URLS = {
   chl: 'https://wmts.marine.copernicus.eu/teroWmts/?service=WMTS&version=1.0.0&request=GetTile&format=image%2Fpng&layer=OCEANCOLOUR_GLO_BGC_L4_NRT_009_102%2Fcmems_obs-oc_glo_bgc-plankton_nrt_l4-gapfree-multi-4km_P1D_202311%2FCHL&tilematrixset=EPSG:3857&tilematrix={z}&tilerow={y}&tilecol={x}',
 } as const;
 
+function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371000;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function bearingDegrees(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const φ1 = (lat1 * Math.PI) / 180;
+  const φ2 = (lat2 * Math.PI) / 180;
+  const Δλ = ((lon2 - lon1) * Math.PI) / 180;
+  const y = Math.sin(Δλ) * Math.cos(φ2);
+  const x = Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+/** Compresses a chosen camera/gallery photo into a lightweight ~30KB JPEG Data URL for local storage */
+async function compressImageFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxW = 480;
+        const scale = Math.min(1, maxW / img.width);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas error'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', 0.65));
+      };
+      img.onerror = () => reject(new Error('Image load error'));
+      img.src = String(reader.result);
+    };
+    reader.onerror = () => reject(new Error('File read error'));
+    reader.readAsDataURL(file);
+  });
+}
+
 export const MapTab: React.FC<MapTabProps> = ({
   visible,
   activeSpot,
   favorites,
+  liveWind,
   onSelectSpot,
   onSaveFavorite,
 }) => {
@@ -61,6 +123,7 @@ export const MapTab: React.FC<MapTabProps> = ({
   const tapMarkerRef = useRef<maplibregl.Marker | null>(null);
   const activeMarkerRef = useRef<maplibregl.Marker | null>(null);
   const favMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const rulerMarkersRef = useRef<maplibregl.Marker[]>([]);
 
   const [baseLayer, setBaseLayer] = useState<BaseMapMode>('satellite');
   const [showLabels, setShowLabels] = useState(true);
@@ -71,9 +134,19 @@ export const MapTab: React.FC<MapTabProps> = ({
   const [layersOpen, setLayersOpen] = useState(false);
   const [styleReady, setStyleReady] = useState(false);
 
+  // Casting Distance & Wind Angle Ruler Mode
+  const [rulerMode, setRulerMode] = useState(false);
+  const rulerModeRef = useRef(false);
+  rulerModeRef.current = rulerMode;
+  const [ruler, setRuler] = useState<RulerState>({ start: null, end: null });
+
+  // Tapped Point & Custom Mera Card Form
   const [tapped, setTapped] = useState<TappedPoint | null>(null);
+  const [showSaveForm, setShowSaveForm] = useState(false);
   const [saveName, setSaveName] = useState('');
-  const [showSaveInput, setShowSaveInput] = useState(false);
+  const [saveSubstrate, setSaveSubstrate] = useState<SubstrateType>('sandy');
+  const [saveUserDepth, setSaveUserDepth] = useState('');
+  const [savePhoto, setSavePhoto] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -81,7 +154,7 @@ export const MapTab: React.FC<MapTabProps> = ({
     const map = new maplibregl.Map({
       container: containerRef.current,
       center: [activeSpot.lon, activeSpot.lat],
-      zoom: 11,
+      zoom: 12,
       attributionControl: { compact: true },
       style: {
         version: 8,
@@ -92,6 +165,13 @@ export const MapTab: React.FC<MapTabProps> = ({
             tileSize: 256,
             maxzoom: 17,
             attribution: 'Esri World Imagery',
+          },
+          s2_2025: {
+            type: 'raster',
+            tiles: [TILE_URLS.s2_2025],
+            tileSize: 256,
+            maxzoom: 14,
+            attribution: 'ESA Sentinel-2 2025 (EOX)',
           },
           osm: {
             type: 'raster',
@@ -119,14 +199,14 @@ export const MapTab: React.FC<MapTabProps> = ({
             tiles: [TILE_URLS.sst],
             tileSize: 256,
             maxzoom: 9,
-            attribution: 'Copernicus Marine SST',
+            attribution: 'Copernicus SST',
           },
           chl: {
             type: 'raster',
             tiles: [TILE_URLS.chl],
             tileSize: 256,
             maxzoom: 9,
-            attribution: 'Copernicus Marine CHL',
+            attribution: 'Copernicus CHL',
           },
           seamark: {
             type: 'raster',
@@ -148,67 +228,31 @@ export const MapTab: React.FC<MapTabProps> = ({
             tileSize: 256,
             maxzoom: 18,
           },
+          rulerLine: {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: [] },
+          },
         },
         layers: [
+          { id: 'base-satellite', type: 'raster', source: 'satellite', layout: { visibility: 'visible' } },
+          { id: 'base-s2-2025', type: 'raster', source: 's2_2025', layout: { visibility: 'none' } },
+          { id: 'base-osm', type: 'raster', source: 'osm', layout: { visibility: 'none' } },
+          { id: 'base-dark', type: 'raster', source: 'dark', layout: { visibility: 'none' } },
+          { id: 'overlay-depth', type: 'raster', source: 'depth', paint: { 'raster-opacity': 0.5 }, layout: { visibility: 'visible' } },
+          { id: 'overlay-sst', type: 'raster', source: 'sst', paint: { 'raster-opacity': 0.65 }, layout: { visibility: 'none' } },
+          { id: 'overlay-chl', type: 'raster', source: 'chl', paint: { 'raster-opacity': 0.68 }, layout: { visibility: 'none' } },
+          { id: 'overlay-seamark', type: 'raster', source: 'seamark', paint: { 'raster-opacity': 0.88 }, layout: { visibility: 'visible' } },
+          { id: 'overlay-esri-labels', type: 'raster', source: 'esriLabels', paint: { 'raster-opacity': 0.95 }, layout: { visibility: 'visible' } },
+          { id: 'overlay-dark-labels', type: 'raster', source: 'darkLabels', paint: { 'raster-opacity': 0.95 }, layout: { visibility: 'none' } },
           {
-            id: 'base-satellite',
-            type: 'raster',
-            source: 'satellite',
-            layout: { visibility: 'visible' },
-          },
-          {
-            id: 'base-osm',
-            type: 'raster',
-            source: 'osm',
-            layout: { visibility: 'none' },
-          },
-          {
-            id: 'base-dark',
-            type: 'raster',
-            source: 'dark',
-            layout: { visibility: 'none' },
-          },
-          {
-            id: 'overlay-depth',
-            type: 'raster',
-            source: 'depth',
-            paint: { 'raster-opacity': 0.54 },
-            layout: { visibility: 'visible' },
-          },
-          {
-            id: 'overlay-sst',
-            type: 'raster',
-            source: 'sst',
-            paint: { 'raster-opacity': 0.65 },
-            layout: { visibility: 'none' },
-          },
-          {
-            id: 'overlay-chl',
-            type: 'raster',
-            source: 'chl',
-            paint: { 'raster-opacity': 0.68 },
-            layout: { visibility: 'none' },
-          },
-          {
-            id: 'overlay-seamark',
-            type: 'raster',
-            source: 'seamark',
-            paint: { 'raster-opacity': 0.88 },
-            layout: { visibility: 'visible' },
-          },
-          {
-            id: 'overlay-esri-labels',
-            type: 'raster',
-            source: 'esriLabels',
-            paint: { 'raster-opacity': 0.95 },
-            layout: { visibility: 'visible' },
-          },
-          {
-            id: 'overlay-dark-labels',
-            type: 'raster',
-            source: 'darkLabels',
-            paint: { 'raster-opacity': 0.95 },
-            layout: { visibility: 'none' },
+            id: 'ruler-line-layer',
+            type: 'line',
+            source: 'rulerLine',
+            paint: {
+              'line-color': '#22d3ee',
+              'line-width': 3.5,
+              'line-dasharray': [2, 1.5],
+            },
           },
         ],
       },
@@ -221,14 +265,28 @@ export const MapTab: React.FC<MapTabProps> = ({
     map.on('click', (e) => {
       const lat = Number(e.lngLat.lat.toFixed(5));
       const lon = Number(e.lngLat.lng.toFixed(5));
+      triggerHaptic('light');
+
+      // Casting Ruler Mode: pick Point A (stand) -> Point B (cast landing)
+      if (rulerModeRef.current) {
+        setRuler((prev) => {
+          if (!prev.start || (prev.start && prev.end)) {
+            return { start: { lat, lon }, end: null };
+          }
+          return { start: prev.start, end: { lat, lon } };
+        });
+        return;
+      }
 
       if (tapMarkerRef.current) tapMarkerRef.current.remove();
       tapMarkerRef.current = new maplibregl.Marker({ color: '#f59e0b' })
         .setLngLat([lon, lat])
         .addTo(map);
 
-      setShowSaveInput(false);
+      setShowSaveForm(false);
       setSaveName('');
+      setSaveUserDepth('');
+      setSavePhoto(undefined);
       setTapped({
         lat,
         lon,
@@ -264,10 +322,60 @@ export const MapTab: React.FC<MapTabProps> = ({
       tapMarkerRef.current = null;
       activeMarkerRef.current = null;
       favMarkersRef.current = [];
+      rulerMarkersRef.current = [];
     };
   }, []);
 
-  // Resize cleanly when returning to the cached MapTab without re-downloading tiles
+  // Sync ruler markers & glowing GeoJSON line
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    rulerMarkersRef.current.forEach((m) => m.remove());
+    rulerMarkersRef.current = [];
+
+    if (ruler.start) {
+      rulerMarkersRef.current.push(
+        new maplibregl.Marker({ color: '#34d399', scale: 0.85 })
+          .setLngLat([ruler.start.lon, ruler.start.lat])
+          .addTo(map)
+      );
+    }
+    if (ruler.end) {
+      rulerMarkersRef.current.push(
+        new maplibregl.Marker({ color: '#22d3ee', scale: 0.85 })
+          .setLngLat([ruler.end.lon, ruler.end.lat])
+          .addTo(map)
+      );
+    }
+
+    if (styleReady) {
+      const src = map.getSource('rulerLine') as maplibregl.GeoJSONSource | undefined;
+      if (src) {
+        src.setData(
+          ruler.start && ruler.end
+            ? {
+                type: 'FeatureCollection',
+                features: [
+                  {
+                    type: 'Feature',
+                    properties: {},
+                    geometry: {
+                      type: 'LineString',
+                      coordinates: [
+                        [ruler.start.lon, ruler.start.lat],
+                        [ruler.end.lon, ruler.end.lat],
+                      ],
+                    },
+                  },
+                ],
+              }
+            : { type: 'FeatureCollection', features: [] }
+        );
+      }
+    }
+  }, [ruler, styleReady]);
+
   useEffect(() => {
     if (visible && mapRef.current) {
       requestAnimationFrame(() => {
@@ -287,7 +395,7 @@ export const MapTab: React.FC<MapTabProps> = ({
 
     map.flyTo({
       center: [activeSpot.lon, activeSpot.lat],
-      zoom: Math.max(map.getZoom(), 10.5),
+      zoom: Math.max(map.getZoom(), 11.5),
       duration: 650,
     });
   }, [activeSpot.lat, activeSpot.lon]);
@@ -312,9 +420,10 @@ export const MapTab: React.FC<MapTabProps> = ({
       }
     };
     setVis('base-satellite', baseLayer === 'satellite');
+    setVis('base-s2-2025', baseLayer === 's2_2025');
     setVis('base-osm', baseLayer === 'osm');
     setVis('base-dark', baseLayer === 'dark');
-    setVis('overlay-esri-labels', baseLayer === 'satellite' && showLabels);
+    setVis('overlay-esri-labels', (baseLayer === 'satellite' || baseLayer === 's2_2025') && showLabels);
     setVis('overlay-dark-labels', baseLayer === 'dark' && showLabels);
     setVis('overlay-depth', showDepth);
     setVis('overlay-seamark', showSeamark);
@@ -322,19 +431,45 @@ export const MapTab: React.FC<MapTabProps> = ({
     setVis('overlay-chl', showChl);
   }, [styleReady, baseLayer, showLabels, showDepth, showSeamark, showSst, showChl]);
 
+  // Casting Ruler Wind Angle & Distance Calculation
+  const rulerStats = (() => {
+    if (!ruler.start || !ruler.end) return null;
+    const distM = Math.round(
+      haversineMeters(ruler.start.lat, ruler.start.lon, ruler.end.lat, ruler.end.lon)
+    );
+    const castBearing = Math.round(
+      bearingDegrees(ruler.start.lat, ruler.start.lon, ruler.end.lat, ruler.end.lon)
+    );
+    let windAdvice = 'Canlı rüzgâr bilgisi bekleniyor.';
+    if (liveWind) {
+      // Wind blows FROM liveWind.dirDeg -> TO (dirDeg + 180)
+      const windToDeg = (liveWind.dirDeg + 180) % 360;
+      let diff = Math.abs(castBearing - windToDeg);
+      if (diff > 180) diff = 360 - diff;
+      if (diff <= 45) {
+        windAdvice = `${liveWind.roseTr} (${Math.round(liveWind.speedKmh)} km/s) tam arkandan itiyor — atış mesafen uzar!`;
+      } else if (diff >= 135) {
+        windAdvice = `${liveWind.roseTr} (${Math.round(liveWind.speedKmh)} km/s) tam karşıdan vuruyor — daha ağır kurşun/aerodinamik sahte seç.`;
+      } else {
+        windAdvice = `${liveWind.roseTr} (${Math.round(liveWind.speedKmh)} km/s) ${Math.round(diff)}° yandan esiyor — atış sonrası kamış ucunu suya yakın tut.`;
+      }
+    }
+    return { distM, castBearing, windAdvice };
+  })();
+
   const handleUseTappedPoint = () => {
     if (!tapped) return;
     const hasDepth = tapped.depthM !== null;
     const basin = detectBasin(tapped.lat, tapped.lon, 'auto', hasDepth);
     const spot: Spot = {
       id: `point-${tapped.lat.toFixed(4)}-${tapped.lon.toFixed(4)}`,
-      name: tapped.placeName || `Harita Noktası (${tapped.lat.toFixed(3)}, ${tapped.lon.toFixed(3)})`,
+      name: tapped.placeName || BASIN_LABELS[basin],
       regionLabel: tapped.regionLabel || BASIN_LABELS[basin],
       lat: tapped.lat,
       lon: tapped.lon,
       basin,
       waterMode: 'auto',
-      knownDepthM: tapped.depthM,
+      knownDepthM: tapped.depthM && tapped.depthM >= 2.5 ? tapped.depthM : null,
     };
     onSelectSpot(spot);
     setTapped(null);
@@ -342,12 +477,11 @@ export const MapTab: React.FC<MapTabProps> = ({
 
   const handleSaveTappedSpot = () => {
     if (!tapped) return;
-    const label =
-      saveName.trim() ||
-      tapped.placeName ||
-      `Özel Mera (${tapped.lat.toFixed(2)}, ${tapped.lon.toFixed(2)})`;
+    triggerHaptic('success');
+    const label = saveName.trim() || tapped.placeName || 'Özel Kıyı Merası';
     const hasDepth = tapped.depthM !== null;
     const basin = detectBasin(tapped.lat, tapped.lon, 'auto', hasDepth);
+    const parsedUserDepth = saveUserDepth ? Number(saveUserDepth) : null;
     const spot: Spot = {
       id: `fav-${Date.now()}`,
       name: label,
@@ -356,33 +490,51 @@ export const MapTab: React.FC<MapTabProps> = ({
       lon: tapped.lon,
       basin,
       waterMode: 'auto',
-      knownDepthM: tapped.depthM,
+      knownDepthM: tapped.depthM && tapped.depthM >= 2.5 ? tapped.depthM : null,
+      userDepthM: parsedUserDepth && parsedUserDepth > 0 ? parsedUserDepth : null,
+      substrate: saveSubstrate,
+      photoDataUrl: savePhoto,
       isFavorite: true,
     };
     onSaveFavorite(spot);
     onSelectSpot(spot);
-    setShowSaveInput(false);
+    setShowSaveForm(false);
     setTapped(null);
+  };
+
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageFile(file);
+      setSavePhoto(dataUrl);
+    } catch {
+      // Ignore invalid image gracefully
+    }
   };
 
   return (
     <div className="relative w-full h-[calc(100vh-146px)] min-h-[430px] rounded-2xl overflow-hidden border border-[var(--border-subtle)]">
       <div ref={containerRef} className="w-full h-full" />
 
-      {/* Top Quick Base Switcher + Layers Button */}
-      <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none">
-        <div className="pointer-events-auto flex bg-slate-950/90 backdrop-blur-md border border-slate-700/60 rounded-xl p-1 gap-1 text-[11px]">
+      {/* Top Floating Controls: 4 Base Maps + Casting Ruler + Layers */}
+      <div className="absolute top-3 left-2.5 right-2.5 flex items-center justify-between gap-1.5 pointer-events-none">
+        <div className="pointer-events-auto flex bg-slate-950/90 backdrop-blur-md border border-slate-700/60 rounded-xl p-1 gap-0.5 text-[10px]">
           {(
             [
               ['satellite', 'Uydu'],
-              ['osm', 'Güncel OSM'],
+              ['s2_2025', '2025'],
+              ['osm', 'OSM'],
               ['dark', 'Koyu'],
             ] as const
           ).map(([mode, lbl]) => (
             <button
               key={mode}
-              onClick={() => setBaseLayer(mode)}
-              className={`px-2.5 py-1 rounded-lg font-semibold transition-colors ${
+              onClick={() => {
+                triggerHaptic('light');
+                setBaseLayer(mode);
+              }}
+              className={`px-2 py-1 rounded-lg font-bold transition-colors ${
                 baseLayer === mode ? 'mp-accent-btn' : 'text-slate-300'
               }`}
             >
@@ -391,16 +543,88 @@ export const MapTab: React.FC<MapTabProps> = ({
           ))}
         </div>
 
-        <button
-          onClick={() => setLayersOpen((v) => !v)}
-          className="pointer-events-auto bg-slate-950/90 backdrop-blur-md border border-[var(--border-accent)] text-[var(--accent)] rounded-xl px-3 py-2 text-xs font-bold flex items-center gap-1.5 shadow-lg"
-        >
-          <Layers className="w-4 h-4" />
-          Katmanlar
-        </button>
+        <div className="pointer-events-auto flex items-center gap-1.5">
+          <button
+            onClick={() => {
+              triggerHaptic('medium');
+              setRulerMode((v) => {
+                const next = !v;
+                if (!next) setRuler({ start: null, end: null });
+                else setTapped(null);
+                return next;
+              });
+            }}
+            className={`rounded-xl px-2.5 py-2 text-[11px] font-bold flex items-center gap-1 shadow-lg border ${
+              rulerMode
+                ? 'mp-accent-btn border-transparent'
+                : 'bg-slate-950/90 border-slate-700/70 text-slate-200'
+            }`}
+          >
+            <Ruler className="w-3.5 h-3.5" />
+            Cetvel
+          </button>
+
+          <button
+            onClick={() => {
+              triggerHaptic('light');
+              setLayersOpen((v) => !v);
+            }}
+            className="bg-slate-950/90 backdrop-blur-md border border-[var(--border-accent)] text-[var(--accent)] rounded-xl px-2.5 py-2 text-[11px] font-bold flex items-center gap-1 shadow-lg"
+          >
+            <Layers className="w-3.5 h-3.5" />
+            Katman
+          </button>
+        </div>
       </div>
 
-      {/* Expandable Marine Overlay Panel */}
+      {/* Casting Distance & Wind Angle Ruler Banner */}
+      {rulerMode && (
+        <div className="absolute bottom-9 left-3 right-3 bg-slate-950/95 backdrop-blur-md border border-[var(--border-accent)] rounded-2xl p-3.5 shadow-2xl z-20 space-y-1.5 text-xs animate-modal-up">
+          <div className="flex items-center justify-between">
+            <span className="font-bold text-[var(--accent)] flex items-center gap-1.5">
+              <Ruler className="w-4 h-4" /> Atış Mesafesi & Rüzgâr Cetveli
+            </span>
+            <button
+              onClick={() => {
+                setRuler({ start: null, end: null });
+                setRulerMode(false);
+              }}
+              className="text-slate-400 p-0.5"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          {!ruler.start ? (
+            <p className="text-slate-300">1) Haritada durduğun kıyı noktasına dokun.</p>
+          ) : !ruler.end ? (
+            <p className="text-slate-300">2) Şimdi oltayı attığın deniz noktasına dokun.</p>
+          ) : (
+            rulerStats && (
+              <div className="space-y-1">
+                <div className="flex items-baseline justify-between">
+                  <span className="text-lg font-black text-white">
+                    {rulerStats.distM >= 1000
+                      ? `${(rulerStats.distM / 1000).toFixed(2)} km`
+                      : `${rulerStats.distM} metre`}
+                  </span>
+                  <span className="text-[11px] text-cyan-300 font-semibold">
+                    Atış Açısı: {rulerStats.castBearing}°
+                  </span>
+                </div>
+                <p className="text-[11px] text-emerald-300">{rulerStats.windAdvice}</p>
+                <button
+                  onClick={() => setRuler({ start: null, end: null })}
+                  className="text-[11px] text-amber-300 underline pt-0.5"
+                >
+                  Yeni ölçüm yap
+                </button>
+              </div>
+            )
+          )}
+        </div>
+      )}
+
+      {/* Expandable Overlay Panel */}
       {layersOpen && (
         <div className="absolute top-14 right-3 w-64 bg-slate-950/95 backdrop-blur-md border border-slate-700/70 rounded-2xl p-3 space-y-2 shadow-2xl z-20 text-xs animate-modal-up">
           <div className="flex items-center justify-between">
@@ -412,82 +636,57 @@ export const MapTab: React.FC<MapTabProps> = ({
 
           <div className="space-y-1.5 pt-1 border-t border-slate-800">
             {[
-              {
-                label: 'İl / İlçe / Yer İsimleri',
-                checked: showLabels,
-                toggle: () => setShowLabels((v) => !v),
-              },
-              {
-                label: 'EMODnet Derinlik (Batimetri)',
-                checked: showDepth,
-                toggle: () => setShowDepth((v) => !v),
-              },
-              {
-                label: 'OpenSeaMap (Fener / Şamandıra)',
-                checked: showSeamark,
-                toggle: () => setShowSeamark((v) => !v),
-              },
-              {
-                label: 'Copernicus Su Sıcaklığı (SST)',
-                checked: showSst,
-                toggle: () => setShowSst((v) => !v),
-              },
-              {
-                label: 'Copernicus Klorofil (Plankton)',
-                checked: showChl,
-                toggle: () => setShowChl((v) => !v),
-              },
+              { label: 'İl / İlçe / Yer İsimleri', checked: showLabels, toggle: () => setShowLabels((v) => !v) },
+              { label: 'EMODnet Derinlik (Açık Deniz)', checked: showDepth, toggle: () => setShowDepth((v) => !v) },
+              { label: 'OpenSeaMap (Fener / Şamandıra)', checked: showSeamark, toggle: () => setShowSeamark((v) => !v) },
+              { label: 'Copernicus Su Sıcaklığı (SST)', checked: showSst, toggle: () => setShowSst((v) => !v) },
+              { label: 'Copernicus Klorofil (Plankton)', checked: showChl, toggle: () => setShowChl((v) => !v) },
             ].map((item) => (
-              <label
-                key={item.label}
-                className="flex items-center justify-between gap-2 py-1 cursor-pointer"
-              >
+              <label key={item.label} className="flex items-center justify-between gap-2 py-1 cursor-pointer">
                 <span className="text-slate-200">{item.label}</span>
-                <input
-                  type="checkbox"
-                  checked={item.checked}
-                  onChange={item.toggle}
-                  className="accent-cyan-400 w-4 h-4"
-                />
+                <input type="checkbox" checked={item.checked} onChange={item.toggle} className="accent-cyan-400 w-4 h-4" />
               </label>
             ))}
           </div>
 
-          {(showSst || showChl) && (
-            <p className="text-[10px] text-cyan-300/90 bg-cyan-950/40 rounded-lg p-2">
-              Copernicus SST ve Klorofil uydu katmanları haritayı biraz uzaklaştırdığında en net görünür.
+          {baseLayer === 's2_2025' && (
+            <p className="text-[10px] text-emerald-300 bg-emerald-950/40 rounded-lg p-2">
+              2025 Sentinel-2 uydu mozaiği: yeni sahil dolgularını ve güncel kıyı çizgisini gösterir (10 m çözünürlük).
             </p>
           )}
         </div>
       )}
 
-      {/* Tapped Point Depth & Place Sheet */}
-      {tapped && (
-        <div className="absolute bottom-9 left-3 right-3 bg-slate-950/95 backdrop-blur-md border border-[var(--border-accent)] rounded-2xl p-3.5 shadow-2xl z-20 space-y-2.5 animate-modal-up">
-          <div className="flex items-start justify-between">
+      {/* Tapped Point Depth, Honest Coastal Notice & Custom Mera Save Form */}
+      {tapped && !rulerMode && (
+        <div className="absolute bottom-9 left-3 right-3 bg-slate-950/95 backdrop-blur-md border border-[var(--border-accent)] rounded-2xl p-3.5 shadow-2xl z-20 space-y-2.5 animate-modal-up max-h-[68vh] overflow-y-auto">
+          <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-xs font-bold text-amber-300 truncate">
                 <MapPin className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">
-                  {tapped.placeName ?? `${tapped.lat.toFixed(4)}, ${tapped.lon.toFixed(4)}`}
-                </span>
+                <span className="truncate">{tapped.placeName ?? 'Nokta taranıyor...'}</span>
               </div>
-              <div className="text-sm font-bold text-white mt-1 flex items-center gap-2">
+              <div className="text-sm font-bold text-white mt-1">
                 {tapped.loading ? (
                   <span className="flex items-center gap-1.5 text-slate-300 text-xs">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" /> İlçe & derinlik sorgulanıyor...
                   </span>
-                ) : tapped.depthM !== null ? (
-                  <>
+                ) : tapped.depthM !== null && tapped.depthM >= 2.5 ? (
+                  <div className="flex items-center gap-2">
                     <span>Yaklaşık Derinlik: {tapped.depthM} m</span>
                     <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 font-medium">
                       EMODnet
                     </span>
-                  </>
+                  </div>
                 ) : (
-                  <span className="text-slate-300 text-xs">
-                    Kıyı şeridi / Çok sığ (~0–1 m veya iç su)
-                  </span>
+                  <div>
+                    <div className="text-xs font-bold text-amber-200">
+                      Kıyı / Liman İçi (Uydu ızgarası net ölçemez)
+                    </div>
+                    <p className="text-[10px] text-slate-400 font-normal mt-0.5">
+                      Ücretsiz batimetri ~450 m kareyi ortalar; gerçek kıyı derinliğini aşağıdan “Kaydet” ile kendin girebilirsin.
+                    </p>
+                  </div>
                 )}
               </div>
             </div>
@@ -496,42 +695,84 @@ export const MapTab: React.FC<MapTabProps> = ({
             </button>
           </div>
 
-          {showSaveInput ? (
-            <div className="flex gap-2">
+          {showSaveForm ? (
+            <div className="space-y-2 pt-1 border-t border-slate-800 text-xs">
               <input
                 type="text"
                 value={saveName}
                 onChange={(e) => setSaveName(e.target.value)}
-                placeholder={tapped.placeName ?? 'Mera adı (örn. Akçaabat Mendirek)'}
-                className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-cyan-400"
+                placeholder={tapped.placeName ? `${tapped.placeName} Kumsal` : 'Mera adı (örn. Beşikdüzü Yeni Kumsal)'}
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white outline-none focus:border-cyan-400"
               />
-              <button
-                onClick={handleSaveTappedSpot}
-                className="px-3.5 py-2 rounded-xl bg-emerald-500 text-slate-950 font-bold text-xs"
-              >
-                Kaydet
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={saveSubstrate}
+                  onChange={(e) => setSaveSubstrate(e.target.value as SubstrateType)}
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-white"
+                >
+                  {Object.entries(SUBSTRATE_LABELS).map(([k, lbl]) => (
+                    <option key={k} value={k}>
+                      Dip: {lbl}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0.5"
+                  max="100"
+                  value={saveUserDepth}
+                  onChange={(e) => setSaveUserDepth(e.target.value)}
+                  placeholder="Gerçek derinlik (m)"
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-white"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-200 cursor-pointer">
+                  <Camera className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>{savePhoto ? 'Fotoğraf Eklendi ✓' : 'Kıyı Fotoğrafı Ekle'}</span>
+                  <input type="file" accept="image/*" onChange={handlePhotoUpload} className="hidden" />
+                </label>
+                <button
+                  onClick={handleSaveTappedSpot}
+                  className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-bold"
+                >
+                  Merayı Kaydet
+                </button>
+              </div>
             </div>
           ) : (
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-2 gap-1.5">
               <button
                 onClick={() => {
                   triggerHaptic('medium');
                   handleUseTappedPoint();
                 }}
-                className="py-2 px-2 rounded-xl mp-accent-btn text-[11px] flex items-center justify-center gap-1"
+                className="py-2 px-2.5 rounded-xl mp-accent-btn text-[11px] flex items-center justify-center gap-1"
               >
-                <Compass className="w-3.5 h-3.5 shrink-0" /> Tahmin
+                <Compass className="w-3.5 h-3.5 shrink-0" /> Tahmini Aç
               </button>
               <button
                 onClick={() => {
                   triggerHaptic('light');
-                  setShowSaveInput(true);
+                  setShowSaveForm(true);
                 }}
-                className="py-2 px-2 rounded-xl bg-slate-800 border border-slate-600 text-slate-100 font-semibold text-[11px] flex items-center justify-center gap-1"
+                className="py-2 px-2.5 rounded-xl bg-slate-800 border border-slate-600 text-slate-100 font-semibold text-[11px] flex items-center justify-center gap-1"
               >
-                <BookmarkPlus className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> Kaydet
+                <BookmarkPlus className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> Özel Mera Kaydet
               </button>
+              <a
+                href={`https://www.google.com/maps/@?api=1&map_action=map&center=${tapped.lat.toFixed(
+                  5
+                )},${tapped.lon.toFixed(5)}&zoom=18&basemap=satellite`}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => triggerHaptic('light')}
+                className="py-2 px-2.5 rounded-xl bg-slate-800 border border-slate-700 text-cyan-300 font-semibold text-[11px] flex items-center justify-center gap-1"
+              >
+                <Satellite className="w-3.5 h-3.5 shrink-0" /> Google Uydu'da Gör
+              </a>
               <a
                 href={`https://www.google.com/maps/dir/?api=1&destination=${tapped.lat.toFixed(
                   5
@@ -539,7 +780,7 @@ export const MapTab: React.FC<MapTabProps> = ({
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={() => triggerHaptic('light')}
-                className="py-2 px-2 rounded-xl bg-slate-800 border border-slate-600 text-amber-300 font-semibold text-[11px] flex items-center justify-center gap-1"
+                className="py-2 px-2.5 rounded-xl bg-slate-800 border border-slate-700 text-amber-300 font-semibold text-[11px] flex items-center justify-center gap-1"
               >
                 <ExternalLink className="w-3.5 h-3.5 shrink-0" /> Yol Tarifi
               </a>
@@ -552,7 +793,7 @@ export const MapTab: React.FC<MapTabProps> = ({
       <div className="absolute bottom-1.5 left-2 right-2 pointer-events-none flex justify-center">
         <div className="bg-slate-950/80 text-[10px] text-slate-400 px-2.5 py-0.5 rounded-full border border-slate-800 flex items-center gap-1">
           <Navigation className="w-2.5 h-2.5 text-amber-400 shrink-0" />
-          <span>Planlama haritasıdır; kıyı derinliği yaklaşıktır, seyrüsefer için kullanılmaz.</span>
+          <span>Planlama haritasıdır; seyrüsefer için kullanılmaz.</span>
         </div>
       </div>
     </div>

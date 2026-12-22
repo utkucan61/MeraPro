@@ -140,6 +140,28 @@ body,
   }
 }
 
+@keyframes slideFromRight {
+  from {
+    opacity: 0;
+    transform: translateX(22px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes slideFromLeft {
+  from {
+    opacity: 0;
+    transform: translateX(-22px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 @keyframes modalUp {
   from {
     opacity: 0;
@@ -217,6 +239,14 @@ body,
 
 .animate-tab-in {
   animation: tabEnter 240ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.slide-from-right {
+  animation: slideFromRight 240ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.slide-from-left {
+  animation: slideFromLeft 240ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .animate-modal-up {

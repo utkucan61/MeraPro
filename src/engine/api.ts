@@ -496,7 +496,10 @@ export async function loadForecastForSpot(spot: Spot): Promise<ForecastBundle> {
       : detectBasin(spot.lat, spot.lon, spot.waterMode ?? 'auto', hasMarineData);
 
   const isFreshwater = basin === 'freshwater';
-  const depthM = spot.knownDepthM ?? raw.depthM;
+  const depthM =
+    typeof spot.userDepthM === 'number' && spot.userDepthM > 0
+      ? spot.userDepthM
+      : spot.knownDepthM ?? raw.depthM;
 
   const { hours, days, solunarByDate } = buildHourlyConditions(
     spot.lat,

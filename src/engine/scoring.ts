@@ -10,6 +10,7 @@ import type {
   SolunarDay,
   SpeciesPrediction,
   SpeciesProfile,
+  SubstrateType,
   WeatherHour,
 } from '../types/index.ts';
 import { getCoastalWindEffect, getTurkishWindRose } from './basin.ts';
@@ -602,13 +603,14 @@ export function computePersonalCalibration(
   };
 }
 
-/** Continuous species-specific hourly score */
+/** Continuous species-specific hourly score (optionally calibrated by user's known bottom substrate) */
 export function scoreSpeciesAtHour(
   species: SpeciesProfile,
   hour: HourlyCondition,
   basin: BasinId,
   depthM: number | null,
-  catchLog: CatchEntry[]
+  catchLog: CatchEntry[],
+  substrate?: SubstrateType
 ): {
   score: number;
   presencePct: number;
@@ -702,6 +704,21 @@ export function scoreSpeciesAtHour(
 
   const cal = computePersonalCalibration(species.id, basin, hour, catchLog);
   rawScore += cal.adjustment;
+
+  // Real user-supplied bottom substrate habitat match (sandy beach vs rocky pier!)
+  if (substrate) {
+    if (species.substrates.includes(substrate)) {
+      rawScore += 6;
+      reasons.push({
+        label: substrate === 'sandy' ? 'Kumluk Zemin ✓' : substrate === 'rocky' ? 'Taşlık Zemin ✓' : 'Zemin Uyumlu',
+        detail: `${species.nameTr} bu dip yapısını sever`,
+        impact: 'positive',
+        points: 6,
+      });
+    } else if (substrate !== 'mixed') {
+      rawScore -= 7;
+    }
+  }
 
   // Build concise transparent tags
   if (tempMatch >= 0.85) {
@@ -858,7 +875,8 @@ export function rankSpeciesForDay(
   basin: BasinId,
   depthM: number | null,
   catchLog: CatchEntry[],
-  includeBoatSpecies = false
+  includeBoatSpecies = false,
+  substrate?: SubstrateType
 ): SpeciesPrediction[] {
   if (dayHours.length === 0) return [];
   const targetHour = dayHours[clamp(selectedHourInDayIdx, 0, dayHours.length - 1)];
@@ -870,11 +888,11 @@ export function rankSpeciesForDay(
   });
 
   const predictions: SpeciesPrediction[] = candidates.map((species) => {
-    const cur = scoreSpeciesAtHour(species, targetHour, basin, depthM, catchLog);
+    const cur = scoreSpeciesAtHour(species, targetHour, basin, depthM, catchLog, substrate);
     const hourlyScores = dayHours.map((h) => ({
       hourOfDay: h.hourOfDay,
       time: h.time,
-      score: scoreSpeciesAtHour(species, h, basin, depthM, catchLog).score,
+      score: scoreSpeciesAtHour(species, h, basin, depthM, catchLog, substrate).score,
     }));
     const dayPeakScore = Math.max(...hourlyScores.map((x) => x.score));
     const activeWindows = extractActiveWindows(hourlyScores);

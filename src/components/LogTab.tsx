@@ -17,6 +17,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { SPECIES_DATABASE } from '../data/species.ts';
+import { SUBSTRATE_LABELS } from '../engine/baitMatcher.ts';
 import { STYLE_LABELS } from '../engine/rigAdvisor.ts';
 import {
   buildBackupJson,
@@ -637,8 +638,15 @@ export const LogTab: React.FC<LogTabProps> = ({
             {favorites.map((fav) => (
               <div
                 key={fav.id}
-                className="mp-card-soft px-3 py-2 flex items-center justify-between gap-2"
+                className="mp-card-soft px-3 py-2 flex items-center justify-between gap-2.5"
               >
+                {fav.photoDataUrl && (
+                  <img
+                    src={fav.photoDataUrl}
+                    alt={fav.name}
+                    className="w-11 h-11 rounded-xl object-cover shrink-0 border border-white/15"
+                  />
+                )}
                 <button
                   onClick={() => {
                     triggerHaptic('light');
@@ -647,9 +655,14 @@ export const LogTab: React.FC<LogTabProps> = ({
                   className="text-left min-w-0 flex-1"
                 >
                   <div className="text-xs font-bold truncate">{fav.name}</div>
-                  <div className="text-[10px] text-[var(--text-secondary)]">
+                  <div className="text-[10px] text-[var(--text-secondary)] truncate">
                     {fav.regionLabel}
-                    {fav.knownDepthM ? ` • ~${fav.knownDepthM} m` : ''}
+                    {fav.substrate ? ` • ${SUBSTRATE_LABELS[fav.substrate]}` : ''}
+                    {fav.userDepthM
+                      ? ` • ${fav.userDepthM} m (Senin)`
+                      : fav.knownDepthM
+                      ? ` • ~${fav.knownDepthM} m`
+                      : ''}
                   </div>
                 </button>
                 <a

@@ -41,7 +41,11 @@ export interface Spot {
   basin?: BasinId;
   waterMode?: WaterMode;
   knownDepthM?: number | null;
+  /** User-measured real spot depth (overrides coarse 450m satellite grid) */
+  userDepthM?: number | null;
   substrate?: SubstrateType;
+  /** Optional compressed JPEG thumbnail taken by the user at the beach/pier */
+  photoDataUrl?: string;
   notes?: string;
   isFavorite?: boolean;
   createdAt?: string;

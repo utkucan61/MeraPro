@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Bell,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -21,6 +22,7 @@ import {
 import { buildDayPlanBriefing } from '../engine/planner.ts';
 import { formatHHMM } from '../engine/solunar.ts';
 import { triggerHaptic } from '../utils/haptics.ts';
+import { scheduleFishingReminder } from '../utils/notifications.ts';
 import type {
   DayGroup,
   ForecastBundle,
@@ -94,6 +96,7 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
   const [plannerOpen, setPlannerOpen] = useState(true);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [shareToast, setShareToast] = useState<string | null>(null);
+  const [alarmToast, setAlarmToast] = useState<string | null>(null);
 
   const activeDay: DayGroup | undefined =
     bundle.days[selectedDayIdx] ?? bundle.days[0];
@@ -339,8 +342,29 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
             </div>
 
             <div className="mp-card-soft p-2.5">
-              <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)] font-semibold">
-                {activeDay.shortLabel} En Verimli Pencere
+              <div className="flex items-center justify-between gap-1">
+                <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)] font-semibold">
+                  {activeDay.shortLabel} En Verimli Pencere
+                </div>
+                <button
+                  onClick={async () => {
+                    triggerHaptic('medium');
+                    const res = await scheduleFishingReminder({
+                      spotName: bundle.spot.name,
+                      dateStr: activeDay.dateStr,
+                      windowStartHHMM: activeDay.bestWindow.startTime,
+                      windowEndHHMM: activeDay.bestWindow.endTime,
+                      peakScore: activeDay.bestWindow.peakScore,
+                      topFishName: top3[0]?.species.nameTr,
+                    });
+                    setAlarmToast(res.message);
+                    setTimeout(() => setAlarmToast(null), 4500);
+                  }}
+                  className="text-[10px] px-2 py-0.5 rounded-lg mp-accent-pill font-bold flex items-center gap-1 shrink-0"
+                  title="30 dk önce hatırlat"
+                >
+                  <Bell className="w-2.5 h-2.5" /> Hatırlat
+                </button>
               </div>
               <div className="flex items-baseline justify-between mt-0.5">
                 <span className="text-base font-extrabold text-[var(--text-primary)]">
@@ -354,6 +378,12 @@ export const ForecastTab: React.FC<ForecastTabProps> = ({
                 {activeDay.bestWindow.summary}
               </div>
             </div>
+
+            {alarmToast && (
+              <div className="text-[10px] text-emerald-300 bg-emerald-950/50 border border-emerald-500/30 rounded-xl px-2.5 py-1.5 leading-snug">
+                🔔 {alarmToast}
+              </div>
+            )}
 
             {countdownText && (
               <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300 px-1">
