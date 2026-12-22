@@ -288,7 +288,7 @@ export const SpeciesTab: React.FC<SpeciesTabProps> = React.memo(({
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-2.5 safe-bottom"
+            className="fixed inset-0 z-[100] bg-black/80 flex items-end sm:items-center justify-center p-2.5 safe-bottom"
             onClick={() => setDetailSpecies(null)}
           >
             <div
@@ -351,12 +351,10 @@ export const SpeciesTab: React.FC<SpeciesTabProps> = React.memo(({
                           {hs.score}
                         </span>
                         <div
-                          className="w-4 rounded-t-md animate-bar-rise"
+                          className="w-4 rounded-t-md transition-[height] duration-250 ease-out"
                           style={{
                             height: `${barH}px`,
-                            animationDelay: `${Math.min(idx, 12) * 16}ms`,
                             background: `linear-gradient(180deg, ${c} 0%, ${c}66 100%)`,
-                            boxShadow: isPicked ? `0 0 12px ${c}88` : 'none',
                             opacity: isPicked ? 1 : 0.8,
                           }}
                         />

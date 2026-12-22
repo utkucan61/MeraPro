@@ -118,7 +118,7 @@ $treeBody = @{
 $newTree = Invoke-RestMethod -Uri "https://api.github.com/repos/$owner/$RepoName/git/trees" -Headers $headers -Method Post -Body $treeBody -ContentType "application/json; charset=utf-8"
 
 $commitBody = @{
-    message = "MeraPro v4.2 Final Pro - Canli temalar, 3 sn karar seridi, dokun-ogren kartlar, Yemime Gore kisayolu, 0ms acilis & lazy harita"
+    message = "MeraPro v4.3 Pro - 60fps akicilik (fixed-bg ve blur kaldirildi), derinlik bazli gercekci harita balik kusaklari ve sifir titreme"
     tree    = $newTree.sha
     parents = @($headSha)
 } | ConvertTo-Json

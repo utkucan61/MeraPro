@@ -137,7 +137,7 @@ export const LocationModal: React.FC<LocationModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-[var(--bg-app)]/98 backdrop-blur-md flex flex-col animate-tab-in">
+    <div className="fixed inset-0 z-50 bg-[var(--bg-app)] flex flex-col animate-tab-in">
       <div className="safe-top px-4 pb-3 pt-3 border-b border-[var(--border-subtle)] flex items-center justify-between">
         <h2 className="text-base font-extrabold">İl, İlçe veya Mera Seç</h2>
         <button

@@ -2,18 +2,17 @@
 @import "maplibre-gl/dist/maplibre-gl.css";
 
 /* ============================================================================
-   4 Vivid Modern Marine Palettes — Luminous, Appetizing, Crisp Outdoor Contrast
+   4 Vivid Modern Marine Palettes — Luminous Colors + Zero-Jank 60fps Android GPU
    ============================================================================ */
 :root,
 [data-theme="ocean"] {
   --bg-app: #061326;
-  --bg-glow-1: rgba(0, 216, 255, 0.19);
-  --bg-glow-2: rgba(59, 130, 246, 0.16);
-  --bg-card: rgba(13, 33, 64, 0.86);
-  --bg-card-2: rgba(20, 46, 86, 0.78);
-  --bg-glass: rgba(7, 21, 43, 0.88);
-  --border-subtle: rgba(125, 211, 252, 0.18);
-  --border-accent: rgba(0, 229, 255, 0.48);
+  --bg-glow-1: rgba(0, 216, 255, 0.2);
+  --bg-card: #0d2140;
+  --bg-card-2: #142f59;
+  --bg-glass: rgba(7, 21, 43, 0.96);
+  --border-subtle: rgba(125, 211, 252, 0.2);
+  --border-accent: rgba(0, 229, 255, 0.5);
   --text-primary: #f8fbff;
   --text-secondary: #a5c4e4;
   --accent: #00e5ff;
@@ -28,13 +27,12 @@
 
 [data-theme="aegean"] {
   --bg-app: #04191e;
-  --bg-glow-1: rgba(0, 245, 212, 0.2);
-  --bg-glow-2: rgba(14, 165, 233, 0.15);
-  --bg-card: rgba(8, 42, 50, 0.86);
-  --bg-card-2: rgba(13, 58, 68, 0.78);
-  --bg-glass: rgba(5, 28, 34, 0.9);
-  --border-subtle: rgba(94, 234, 212, 0.2);
-  --border-accent: rgba(0, 245, 212, 0.5);
+  --bg-glow-1: rgba(0, 245, 212, 0.22);
+  --bg-card: #082a32;
+  --bg-card-2: #0e3b46;
+  --bg-glass: rgba(5, 28, 34, 0.96);
+  --border-subtle: rgba(94, 234, 212, 0.22);
+  --border-accent: rgba(0, 245, 212, 0.52);
   --text-primary: #f0fdfa;
   --text-secondary: #99d6d0;
   --accent: #00f5d4;
@@ -50,12 +48,11 @@
 [data-theme="dawn"] {
   --bg-app: #100d24;
   --bg-glow-1: rgba(255, 123, 58, 0.22);
-  --bg-glow-2: rgba(168, 85, 247, 0.18);
-  --bg-card: rgba(25, 24, 58, 0.86);
-  --bg-card-2: rgba(36, 35, 78, 0.78);
-  --bg-glass: rgba(18, 16, 42, 0.9);
-  --border-subtle: rgba(251, 146, 60, 0.2);
-  --border-accent: rgba(255, 138, 76, 0.52);
+  --bg-card: #1a183b;
+  --bg-card-2: #24224f;
+  --bg-glass: rgba(18, 16, 42, 0.96);
+  --border-subtle: rgba(251, 146, 60, 0.22);
+  --border-accent: rgba(255, 138, 76, 0.54);
   --text-primary: #fffaf5;
   --text-secondary: #c4b5dd;
   --accent: #ff8a3d;
@@ -72,11 +69,10 @@
 [data-theme="night"] {
   --bg-app: #0c0204;
   --bg-glow-1: rgba(239, 68, 68, 0.18);
-  --bg-glow-2: rgba(185, 28, 28, 0.14);
-  --bg-card: rgba(28, 7, 11, 0.9);
-  --bg-card-2: rgba(42, 11, 16, 0.84);
-  --bg-glass: rgba(22, 5, 8, 0.94);
-  --border-subtle: rgba(248, 113, 113, 0.26);
+  --bg-card: #1c070b;
+  --bg-card-2: #2a0b10;
+  --bg-glass: rgba(22, 5, 8, 0.97);
+  --border-subtle: rgba(248, 113, 113, 0.28);
   --border-accent: rgba(255, 69, 69, 0.56);
   --text-primary: #fee2e2;
   --text-secondary: #f87171;
@@ -97,43 +93,35 @@ body,
   margin: 0;
   padding: 0;
   background-color: var(--bg-app);
-  background-image:
-    radial-gradient(ellipse 95% 42% at 50% -4%, var(--bg-glow-1) 0%, transparent 72%),
-    radial-gradient(ellipse 75% 45% at 100% 35%, var(--bg-glow-2) 0%, transparent 75%);
-  background-attachment: fixed;
   color: var(--text-primary);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
   -webkit-tap-highlight-color: transparent;
   overscroll-behavior-y: none;
-  transition: background-color 280ms ease, color 220ms ease;
+}
+
+/* Single static non-fixed top glow — scrolls natively on GPU with ZERO repaints! */
+.mp-hero-glow {
+  background-image: radial-gradient(ellipse 110% 300px at 50% 0%, var(--bg-glow-1) 0%, transparent 100%);
+  background-repeat: no-repeat;
 }
 
 .mp-card {
-  background: linear-gradient(
-    165deg,
-    var(--bg-card) 0%,
-    color-mix(in srgb, var(--bg-card) 82%, black) 100%
-  );
+  background-color: var(--bg-card);
   border: 1px solid var(--border-subtle);
   border-radius: 20px;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 10px 28px -14px rgba(0, 0, 0, 0.65);
-  transition: background-color 240ms ease, border-color 220ms ease, transform 160ms ease;
+  box-shadow: 0 4px 14px -6px rgba(0, 0, 0, 0.45);
 }
 
 .mp-card-soft {
   background-color: var(--bg-card-2);
   border: 1px solid var(--border-subtle);
   border-radius: 14px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
 .mp-accent-btn {
   background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
   color: var(--accent-contrast);
   font-weight: 800;
-  box-shadow: 0 6px 20px -6px var(--orb-glow);
 }
 
 .mp-accent-pill {
@@ -145,7 +133,6 @@ body,
 .mp-cta-bait {
   background: linear-gradient(135deg, rgba(16, 185, 129, 0.24) 0%, rgba(0, 229, 255, 0.2) 100%);
   border: 1px solid rgba(52, 211, 153, 0.45);
-  box-shadow: 0 8px 24px -10px rgba(16, 185, 129, 0.45);
 }
 
 .safe-top {
@@ -157,12 +144,12 @@ body,
 }
 
 /* ============================================================================
-   Fluid 60fps GPU-Friendly Animations
+   Lightweight GPU-Only Animations (transform + opacity only -> 60/120fps)
    ============================================================================ */
 @keyframes tabEnter {
   from {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translate3d(0, 8px, 0);
   }
   to {
     opacity: 1;
@@ -173,7 +160,7 @@ body,
 @keyframes slideFromRight {
   from {
     opacity: 0;
-    transform: translateX(22px);
+    transform: translate3d(18px, 0, 0);
   }
   to {
     opacity: 1;
@@ -184,7 +171,7 @@ body,
 @keyframes slideFromLeft {
   from {
     opacity: 0;
-    transform: translateX(-22px);
+    transform: translate3d(-18px, 0, 0);
   }
   to {
     opacity: 1;
@@ -195,22 +182,11 @@ body,
 @keyframes modalUp {
   from {
     opacity: 0;
-    transform: translateY(26px) scale(0.97);
+    transform: translate3d(0, 20px, 0);
   }
   to {
     opacity: 1;
     transform: none;
-  }
-}
-
-@keyframes barRise {
-  from {
-    transform: scaleY(0.15);
-    opacity: 0.35;
-  }
-  to {
-    transform: scaleY(1);
-    opacity: 1;
   }
 }
 
@@ -219,7 +195,7 @@ body,
     transform: scale(1);
   }
   45% {
-    transform: scale(1.24);
+    transform: scale(1.22);
   }
   100% {
     transform: scale(1);
@@ -229,29 +205,29 @@ body,
 @keyframes radarPing {
   0% {
     transform: scale(0.85);
-    opacity: 0.75;
+    opacity: 0.72;
   }
   100% {
-    transform: scale(2.1);
+    transform: scale(2);
     opacity: 0;
   }
 }
 
 @keyframes waveDriftA {
   0% {
-    transform: translateX(0);
+    transform: translate3d(0, 0, 0);
   }
   100% {
-    transform: translateX(-50%);
+    transform: translate3d(-50%, 0, 0);
   }
 }
 
 @keyframes waveDriftB {
   0% {
-    transform: translateX(-50%);
+    transform: translate3d(-50%, 0, 0);
   }
   100% {
-    transform: translateX(0);
+    transform: translate3d(0, 0, 0);
   }
 }
 
@@ -262,68 +238,63 @@ body,
   }
   50% {
     opacity: 0.45;
-    transform: scale(1.38);
+    transform: scale(1.32);
   }
 }
 
 @keyframes fishSwim {
   0% {
-    transform: translateX(-28px) translateY(0px);
+    transform: translate3d(-28px, 0, 0);
     opacity: 0;
   }
   15% {
     opacity: 0.8;
   }
   50% {
-    transform: translateX(44px) translateY(-5px);
+    transform: translate3d(44px, -4px, 0);
     opacity: 0.92;
   }
   85% {
     opacity: 0.8;
   }
   100% {
-    transform: translateX(118px) translateY(2px);
+    transform: translate3d(118px, 2px, 0);
     opacity: 0;
   }
 }
 
 @keyframes bubbleRise {
   0% {
-    transform: translateY(16px) scale(0.7);
+    transform: translate3d(0, 14px, 0) scale(0.7);
     opacity: 0;
   }
   30% {
-    opacity: 0.65;
+    opacity: 0.6;
   }
   100% {
-    transform: translateY(-42px) scale(1.1);
+    transform: translate3d(0, -40px, 0) scale(1.1);
     opacity: 0;
   }
 }
 
 .animate-tab-in {
-  animation: tabEnter 240ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: tabEnter 190ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .slide-from-right {
-  animation: slideFromRight 240ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: slideFromRight 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .slide-from-left {
-  animation: slideFromLeft 240ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: slideFromLeft 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .animate-modal-up {
-  animation: modalUp 240ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
-}
-
-.animate-bar-rise {
-  transform-origin: bottom center;
-  animation: barRise 420ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: modalUp 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .animate-pop {
-  animation: popBump 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: popBump 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .radar-ping {
@@ -331,41 +302,40 @@ body,
 }
 
 .wave-drift-1 {
-  will-change: transform;
-  animation: waveDriftA 5.2s linear infinite;
+  animation: waveDriftA 5.4s linear infinite;
 }
 
 .wave-drift-2 {
-  will-change: transform;
-  animation: waveDriftB 8.2s linear infinite;
+  animation: waveDriftB 8.4s linear infinite;
 }
 
 .pulse-live {
-  animation: livePulse 2s ease-in-out infinite;
+  animation: livePulse 2.2s ease-in-out infinite;
 }
 
 .fish-swim-active {
-  will-change: transform;
-  animation: fishSwim 6.2s ease-in-out infinite;
+  animation: fishSwim 6.4s ease-in-out infinite;
 }
 
 .fish-swim-calm {
-  will-change: transform;
   animation: fishSwim 10.5s ease-in-out infinite;
 }
 
 .bubble-rise-1 {
-  animation: bubbleRise 4s ease-in infinite;
+  animation: bubbleRise 4.2s ease-in infinite;
 }
 
 .bubble-rise-2 {
-  animation: bubbleRise 5.4s ease-in 1.6s infinite;
+  animation: bubbleRise 5.6s ease-in 1.6s infinite;
 }
 
-/* Battery saver: pause all ambient animations when app is backgrounded or reduced motion requested */
-.mp-paused *,
-.mp-paused *::before,
-.mp-paused *::after {
+/* Battery & GPU saver: pause ambient loops whenever app is hidden OR not on forecast tab */
+.mp-paused .wave-drift-1,
+.mp-paused .wave-drift-2,
+.mp-paused .fish-swim-active,
+.mp-paused .fish-swim-calm,
+.mp-paused .bubble-rise-1,
+.mp-paused .bubble-rise-2 {
   animation-play-state: paused !important;
 }
 
@@ -377,8 +347,7 @@ body,
   .bubble-rise-1,
   .bubble-rise-2,
   .pulse-live,
-  .radar-ping,
-  .animate-bar-rise {
+  .radar-ping {
     animation: none !important;
   }
 }
@@ -392,7 +361,7 @@ body,
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(125, 211, 252, 0.26);
+  background: rgba(125, 211, 252, 0.24);
   border-radius: 999px;
 }
 
@@ -403,7 +372,7 @@ body,
 
 .maplibregl-ctrl-attrib {
   font-size: 9px !important;
-  background: rgba(7, 17, 31, 0.72) !important;
+  background: rgba(7, 17, 31, 0.78) !important;
   color: #94a3b8 !important;
 }
 .maplibregl-ctrl-attrib a {

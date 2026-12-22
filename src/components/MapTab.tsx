@@ -26,6 +26,7 @@ import type { BasinId, HourlyCondition, Spot, SubstrateType } from '../types/ind
 interface MapTabProps {
   visible: boolean;
   activeSpot: Spot;
+  activeBasin?: BasinId | null;
   favorites: Spot[];
   liveWind?: { speedKmh: number; dirDeg: number; roseTr: string } | null;
   liveHour?: HourlyCondition | null;
@@ -118,6 +119,7 @@ async function compressImageFile(file: File): Promise<string> {
 export const MapTab: React.FC<MapTabProps> = ({
   visible,
   activeSpot,
+  activeBasin,
   favorites,
   liveWind,
   liveHour,
@@ -449,32 +451,86 @@ export const MapTab: React.FC<MapTabProps> = ({
     return detectBasin(pt.lat, pt.lon, 'auto', true);
   };
 
-  // Instant regional shore-species preview for any tapped point on the map
+  /** Smooth 0..1 habitat depth compatibility helper for regional preview */
+  const depthFitForRange = (depthM: number | null, range: [number, number, number, number]): number => {
+    if (depthM === null || depthM < 2.5) return 0.88;
+    const [minOk, optMin, optMax, maxOk] = range;
+    if (depthM >= optMin && depthM <= optMax) return 1.0;
+    if (depthM < optMin) {
+      const span = Math.max(0.5, optMin - minOk);
+      return Math.exp(-0.5 * Math.pow((optMin - depthM) / span, 2));
+    }
+    const span = Math.max(2, maxOk - optMax);
+    return Math.exp(-0.5 * Math.pow((depthM - optMax) / span, 2));
+  };
+
+  // Scientifically honest zone + depth-aware species preview (only rendered after depth resolves -> zero flicker!)
   const tappedPreview = (() => {
-    if (!tapped) return null;
+    if (!tapped || tapped.loading) return null;
     const basin = resolveTappedBasin(tapped);
     const nowDate = new Date();
     const monthIdx = nowDate.getMonth();
-    const reliableDepth = tapped.depthM !== null && tapped.depthM >= 2.5 ? tapped.depthM : null;
-    const canUseLiveHour = Boolean(liveHour && activeSpot.basin === basin);
-    const candidates = SPECIES_DATABASE.filter(
-      (sp) => !sp.boatPrimary && (sp.basins[basin] ?? 0) >= 0.35
-    );
+    const depth = tapped.depthM !== null && tapped.depthM >= 2.5 ? tapped.depthM : null;
+
+    // Zone 3: Deep Open Sea (> 130 m) — Black Sea is anoxic below ~150 m; other seas are offshore deep trenches
+    if (basin !== 'freshwater' && depth !== null && depth > 130) {
+      const deepNote =
+        basin === 'black_sea' && depth >= 150
+          ? `Karadeniz’de 150 m altı hidrojen sülfür nedeniyle oksijensizdir; dip balığı yaşamaz. Sadece üst 0–40 m yüzeyde mevsimlik göçmen sürüler (Palamut, Lüfer, Hamsi) geçer.`
+          : `Açık deniz derin çukuru (~${Math.round(depth)} m). Kıyı olta menzili dışındadır; kıyı balıkları için sahil hattına dokun.`;
+      return {
+        basin,
+        basinLabel: BASIN_LABELS[basin],
+        zoneType: 'deep' as const,
+        zoneTitle: 'Derin Açık Deniz • Kıyı Menzili Dışı',
+        deepNote,
+        topFish: [] as { name: string; score: number; boatOnly: boolean }[],
+      };
+    }
+
+    // Zone 2: Mid-Offshore / Boat Band (15 m .. 130 m) vs Zone 1: Shore / Shallow Coastal (< 15 m)
+    const isBoatZone = basin !== 'freshwater' && depth !== null && depth >= 15;
+    const resolvedActiveBasin = activeBasin ?? activeSpot.basin ?? null;
+    const canUseLiveHour = Boolean(liveHour && resolvedActiveBasin === basin);
+
+    const candidates = SPECIES_DATABASE.filter((sp) => {
+      if ((sp.basins[basin] ?? 0) < 0.35) return false;
+      // On shore (<15m) show shore species; in offshore boat depths (15..130m) allow pelagic/deep species too!
+      if (!isBoatZone && sp.boatPrimary) return false;
+      return true;
+    });
+
     const scored = candidates
       .filter((sp) => !isSpeciesClosedOnDate(sp, nowDate).closed)
       .map((sp) => {
+        const dFit = depthFitForRange(depth, sp.depthRangeM);
         if (canUseLiveHour && liveHour) {
-          const s = scoreSpeciesAtHour(sp, liveHour, basin, reliableDepth, []);
-          return { name: sp.nameTr, score: s.score };
+          const s = scoreSpeciesAtHour(sp, liveHour, basin, depth, []);
+          return { name: sp.nameTr, score: s.score, dFit, boatOnly: Boolean(sp.boatPrimary) };
         }
-        const approx = Math.round(((sp.basins[basin] ?? 0.5) * 0.5 + sp.monthlyWeight[monthIdx] * 0.5) * 90);
-        return { name: sp.nameTr, score: approx };
+        const basinW = sp.basins[basin] ?? 0.5;
+        const seasonW = sp.monthlyWeight[monthIdx];
+        const rawApprox = (basinW * 0.45 + seasonW * 0.35 + dFit * 0.2) * 88;
+        const gated = depth !== null ? rawApprox * (0.2 + 0.8 * Math.pow(dFit, 0.72)) : rawApprox;
+        return {
+          name: sp.nameTr,
+          score: Math.max(8, Math.min(92, Math.round(gated))),
+          dFit,
+          boatOnly: Boolean(sp.boatPrimary),
+        };
       })
+      .filter((item) => item.dFit >= 0.18 && item.score >= 24)
       .sort((a, b) => b.score - a.score)
       .slice(0, 4);
+
     return {
       basin,
       basinLabel: BASIN_LABELS[basin],
+      zoneType: isBoatZone ? ('boat' as const) : ('shore' as const),
+      zoneTitle: isBoatZone
+        ? `Açık Su / Tekne Bandı (~${depth} m) — Bu Derinlikte Olası Türler`
+        : 'Bu Kıyı & Derinlik Bandında Olası Türler',
+      deepNote: null as string | null,
       topFish: scored,
     };
   })();
@@ -565,7 +621,7 @@ export const MapTab: React.FC<MapTabProps> = ({
 
       {/* Top Floating Controls: 4 Base Maps + Casting Ruler + Layers */}
       <div className="absolute top-3 left-2.5 right-2.5 flex items-center justify-between gap-1.5 pointer-events-none">
-        <div className="pointer-events-auto flex bg-slate-950/90 backdrop-blur-md border border-slate-700/60 rounded-xl p-1 gap-0.5 text-[11px]">
+        <div className="pointer-events-auto flex bg-slate-950/94 border border-slate-700/70 rounded-xl p-1 gap-0.5 text-[11px]">
           {(
             [
               ['satellite', 'Uydu'],
@@ -614,7 +670,7 @@ export const MapTab: React.FC<MapTabProps> = ({
               triggerHaptic('light');
               setLayersOpen((v) => !v);
             }}
-            className="bg-slate-950/90 backdrop-blur-md border border-[var(--border-accent)] text-[var(--accent)] rounded-xl px-2.5 py-2 text-[11px] font-bold flex items-center gap-1 shadow-lg"
+            className="bg-slate-950/94 border border-[var(--border-accent)] text-[var(--accent)] rounded-xl px-2.5 py-2 text-[11px] font-bold flex items-center gap-1 shadow-lg"
           >
             <Layers className="w-3.5 h-3.5" />
             Katman
@@ -624,7 +680,7 @@ export const MapTab: React.FC<MapTabProps> = ({
 
       {/* Casting Distance & Wind Angle Ruler Banner */}
       {rulerMode && (
-        <div className="absolute bottom-9 left-3 right-3 bg-slate-950/95 backdrop-blur-md border border-[var(--border-accent)] rounded-2xl p-3.5 shadow-2xl z-20 space-y-1.5 text-xs animate-modal-up">
+        <div className="absolute bottom-9 left-3 right-3 bg-slate-950/96 border border-[var(--border-accent)] rounded-2xl p-3.5 shadow-2xl z-20 space-y-1.5 text-xs animate-modal-up">
           <div className="flex items-center justify-between">
             <span className="font-bold text-[var(--accent)] flex items-center gap-1.5">
               <Ruler className="w-4 h-4" /> Atış Mesafesi & Rüzgâr Cetveli
@@ -671,7 +727,7 @@ export const MapTab: React.FC<MapTabProps> = ({
 
       {/* Expandable Overlay Panel */}
       {layersOpen && (
-        <div className="absolute top-14 right-3 w-64 bg-slate-950/95 backdrop-blur-md border border-slate-700/70 rounded-2xl p-3 space-y-2 shadow-2xl z-20 text-xs animate-modal-up">
+        <div className="absolute top-14 right-3 w-64 bg-slate-950/96 border border-slate-700/70 rounded-2xl p-3 space-y-2 shadow-2xl z-20 text-xs animate-modal-up">
           <div className="flex items-center justify-between">
             <span className="font-bold text-slate-200">Deniz & İsim Katmanları</span>
             <button onClick={() => setLayersOpen(false)} className="text-slate-400">
@@ -705,7 +761,7 @@ export const MapTab: React.FC<MapTabProps> = ({
 
       {/* Tapped Point Depth, Honest Coastal Notice & Custom Mera Save Form */}
       {tapped && !rulerMode && (
-        <div className="absolute bottom-9 left-3 right-3 bg-slate-950/95 backdrop-blur-md border border-[var(--border-accent)] rounded-2xl p-3.5 shadow-2xl z-20 space-y-2.5 animate-modal-up max-h-[68vh] overflow-y-auto">
+        <div className="absolute bottom-9 left-3 right-3 bg-slate-950/96 border border-[var(--border-accent)] rounded-2xl p-3.5 shadow-2xl z-20 space-y-2.5 animate-modal-up max-h-[68vh] overflow-y-auto">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-xs font-bold text-amber-300 truncate">
@@ -737,23 +793,43 @@ export const MapTab: React.FC<MapTabProps> = ({
             </button>
           </div>
 
-          {/* Instant Expected Shore Species at This Tapped Spot */}
-          {tappedPreview && tappedPreview.topFish.length > 0 && !showSaveForm && (
-            <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-2.5 py-2 space-y-1">
-              <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-emerald-300">
-                <Fish className="w-3 h-3" /> Bu Merada Öne Çıkan Kıyı Türleri
+          {/* Zone & Depth-Aware Species Preview (Waits for depth so numbers never jump!) */}
+          {!showSaveForm && (
+            tapped.loading ? (
+              <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 text-[11px] text-slate-400 flex items-center gap-1.5">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
+                <span>Derinlik ve bölge türleri hesaplanıyor...</span>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {tappedPreview.topFish.map((f) => (
-                  <span
-                    key={f.name}
-                    className="text-[11px] px-2 py-0.5 rounded-lg bg-slate-800 text-slate-100 border border-slate-700 font-medium"
-                  >
-                    {f.name} <span className="text-emerald-400 font-bold">%{f.score}</span>
-                  </span>
-                ))}
+            ) : tappedPreview?.zoneType === 'deep' ? (
+              <div className="bg-amber-950/45 border border-amber-500/35 rounded-xl px-3 py-2 space-y-1 text-[11px]">
+                <div className="font-bold text-amber-300">{tappedPreview.zoneTitle}</div>
+                <p className="text-amber-100/90 leading-snug">{tappedPreview.deepNote}</p>
               </div>
-            </div>
+            ) : tappedPreview && tappedPreview.topFish.length > 0 ? (
+              <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-2.5 py-2 space-y-1.5">
+                <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                  <Fish className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{tappedPreview.zoneTitle}</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {tappedPreview.topFish.map((f) => (
+                    <span
+                      key={f.name}
+                      className="text-[11px] px-2 py-0.5 rounded-lg bg-slate-800 text-slate-100 border border-slate-700 font-medium"
+                    >
+                      {f.name} <span className="text-emerald-400 font-bold">%{f.score}</span>
+                    </span>
+                  ))}
+                </div>
+                <p className="text-[10px] text-slate-400">
+                  Bölge & derinlik önizlemesi • Bu noktanın canlı saatlik verisi için “Tahmini Aç”a bas.
+                </p>
+              </div>
+            ) : (
+              <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 text-[11px] text-slate-300">
+                Bu derinlikte öne çıkan kıyı türü yok — canlı saatlik tahmin için “Tahmini Aç”a dokunabilirsin.
+              </div>
+            )
           )}
 
           {showSaveForm ? (

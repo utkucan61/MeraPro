@@ -116,14 +116,15 @@ export default function App() {
     }
   }, [tab, mapEverOpened]);
 
-  // Battery saver: pause ambient animations when app is hidden/screen off
+  // Battery & GPU saver: pause ambient orb animations when app is hidden OR away from Forecast tab
   useEffect(() => {
-    const onVis = () => {
-      document.documentElement.classList.toggle('mp-paused', document.hidden);
+    const syncPaused = () => {
+      document.documentElement.classList.toggle('mp-paused', document.hidden || tab !== 'forecast');
     };
-    document.addEventListener('visibilitychange', onVis);
-    return () => document.removeEventListener('visibilitychange', onVis);
-  }, []);
+    syncPaused();
+    document.addEventListener('visibilitychange', syncPaused);
+    return () => document.removeEventListener('visibilitychange', syncPaused);
+  }, [tab]);
 
   // Apply chosen color theme & sync Android StatusBar color
   useEffect(() => {
@@ -417,9 +418,9 @@ export default function App() {
   const activeTabIndex = TABS.findIndex((t) => t.id === tab);
 
   return (
-    <div className="min-h-screen flex flex-col text-[var(--text-primary)]">
-      {/* Sleek Glass Top Header */}
-      <header className="sticky top-0 z-30 safe-top bg-[var(--bg-glass)] backdrop-blur-xl border-b border-[var(--border-subtle)] px-3.5 pb-2.5">
+    <div className="min-h-screen flex flex-col mp-hero-glow text-[var(--text-primary)]">
+      {/* Crisp High-FPS Top Header (No expensive backdrop-blur on scroll!) */}
+      <header className="sticky top-0 z-30 safe-top bg-[var(--bg-glass)] border-b border-[var(--border-subtle)] px-3.5 pb-2.5">
         <div className="flex items-center justify-between gap-2 max-w-xl mx-auto">
           <button
             onClick={() => {
@@ -600,6 +601,7 @@ export default function App() {
               <LazyMapTab
                 visible={tab === 'map'}
                 activeSpot={activeSpot}
+                activeBasin={bundle?.basin ?? null}
                 favorites={favorites}
                 liveWind={liveWindForMap}
                 liveHour={currentLiveHour}
@@ -611,7 +613,7 @@ export default function App() {
         )}
 
         {tab !== 'map' && (
-          <div key={`${tab}-${selectedDayIdx}`} className={tabAnimClass}>
+          <div key={tab} className={tabAnimClass}>
             {tab === 'forecast' && bundle && activeDay && (
               <ForecastTab
                 bundle={bundle}
@@ -677,8 +679,8 @@ export default function App() {
         )}
       </main>
 
-      {/* Fixed Bottom Navigation with Smooth Gliding Active Pill */}
-      <nav className="fixed bottom-0 left-0 right-0 z-30 safe-bottom bg-[var(--bg-glass)] backdrop-blur-xl border-t border-[var(--border-subtle)]">
+      {/* Fixed Bottom Navigation with Smooth Gliding Active Pill (Zero blur lag!) */}
+      <nav className="fixed bottom-0 left-0 right-0 z-30 safe-bottom bg-[var(--bg-glass)] border-t border-[var(--border-subtle)]">
         <div className="max-w-xl mx-auto px-2 pt-1.5 relative">
           <div className="relative grid grid-cols-5">
             <div
@@ -726,7 +728,7 @@ export default function App() {
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-3 safe-bottom"
+            className="fixed inset-0 z-[100] bg-black/80 flex items-end sm:items-center justify-center p-3 safe-bottom"
             onClick={() => setHelpModalOpen(false)}
           >
             <div

@@ -630,7 +630,7 @@ export const ForecastTab: React.FC<ForecastTabProps> = React.memo(
           </div>
 
           <div className="overflow-x-auto pb-1 -mx-1 px-1">
-            <div key={activeDay.dateStr} className="flex items-end gap-1.5 min-w-max h-32 pt-2">
+            <div className="flex items-end gap-1.5 min-w-max h-32 pt-2">
               {activeDay.hours.map((h, idx) => {
                 const isSelected = idx === selectedHourIdx;
                 const barH = Math.max(12, Math.round((h.overallScore / 100) * 76));
@@ -642,9 +642,9 @@ export const ForecastTab: React.FC<ForecastTabProps> = React.memo(
                       triggerHaptic('light');
                       onSelectHour(idx);
                     }}
-                    className={`flex flex-col items-center justify-end w-8 rounded-xl py-1 transition-all duration-200 ${
+                    className={`flex flex-col items-center justify-end w-8 rounded-xl py-1 transition-colors duration-150 ${
                       isSelected
-                        ? 'bg-white/14 ring-1 ring-[var(--accent)] scale-[1.06]'
+                        ? 'bg-white/14 ring-1 ring-[var(--accent)]'
                         : 'hover:bg-white/6'
                     }`}
                   >
@@ -656,12 +656,10 @@ export const ForecastTab: React.FC<ForecastTabProps> = React.memo(
                       {h.overallScore}
                     </span>
                     <div
-                      className="w-4 rounded-t-md animate-bar-rise"
+                      className="w-4 rounded-t-md transition-[height] duration-300 ease-out"
                       style={{
                         height: `${barH}px`,
-                        animationDelay: `${Math.min(idx, 12) * 18}ms`,
                         background: `linear-gradient(180deg, ${cHex} 0%, ${cHex}66 100%)`,
-                        boxShadow: isSelected ? `0 0 12px ${cHex}88` : 'none',
                         opacity: isSelected ? 1 : 0.84,
                       }}
                     />

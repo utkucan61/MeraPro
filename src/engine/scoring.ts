@@ -698,6 +698,13 @@ export function scoreSpeciesAtHour(
     0.24 * fPress + 0.34 * fLight + 0.22 * fWind + 0.12 * fSolunar + 0.08 * tempMatch;
   let rawScore = presencePct * 0.38 + envIndex * 56;
 
+  // Enforce real habitat depth gate when reliable bathymetry is known (>= 2.5m):
+  // prevents 2m shore fish (e.g. İskorpit/Levrek) from scoring 65% in 100m-2000m open sea!
+  if (depthM !== null && depthM >= 2.5) {
+    const depthGate = 0.2 + 0.8 * Math.pow(depthMatch, 0.72);
+    rawScore *= depthGate;
+  }
+
   if (Math.abs(hour.waterTempDelta24h) >= 2.0) {
     rawScore -= 6;
   }
