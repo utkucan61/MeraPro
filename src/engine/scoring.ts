@@ -89,10 +89,10 @@ function continuousPressureIndex(
 } {
   // Combine 3h rate and 6h normalized rate for smooth stability
   const effRate = delta3h * 0.65 + (delta6h / 2) * 0.35;
-  // Peak at -1.0 hPa/3h; generous left wing for pre-storm drop, steeper right wing for post-front spike
-  const trendScore = asymGaussian(effRate, -1.0, 2.6, 1.75);
-  const absScore = asymGaussian(pressureHpa, 1016, 14, 11);
-  const index = clamp(trendScore * 0.78 + absScore * 0.22, 0.08, 1.0);
+  // Peak at -1.25 hPa/3h (pre-front bite trigger); flat 0.0 hPa sits honestly around ~0.58 (not 0.90!)
+  const trendScore = asymGaussian(effRate, -1.25, 2.1, 1.05);
+  const absScore = asymGaussian(pressureHpa, 1014, 12, 10);
+  const index = clamp(trendScore * 0.8 + absScore * 0.2, 0.08, 1.0);
 
   let label = 'Stabil';
   let impact: 'positive' | 'neutral' | 'negative' = 'neutral';
@@ -136,25 +136,28 @@ function continuousLightIndex(
 } {
   const c = clamp(cloudPct / 100, 0, 1);
 
-  // Peak crepuscular bell centered at +2° solar elevation (golden hour / twilight)
-  const goldenBell = asymGaussian(sunAltDeg, 2.0, 9.0, 11.5);
+  // Peak crepuscular bell centered at +1.5° solar elevation (golden hour / twilight)
+  const goldenBell = asymGaussian(sunAltDeg, 1.5, 6.5, 8.5);
 
-  // Daytime glare vs overcast mitigation (smooth S-curve with cloud cover!)
+  // Daytime glare vs overcast mitigation (honest gap below dawn/dusk!)
   const middayHarshness = sunAltDeg > 5 ? clamp((sunAltDeg - 5) / 45, 0, 1) : 0;
-  // Optimal cloud cover during bright day is ~0.78 (Gaussian centered at 0.78)
-  const cloudRelief = asymGaussian(c, 0.78, 0.52, 0.45);
-  const daylightBase = 0.34 + 0.44 * cloudRelief - 0.22 * middayHarshness * (1 - c);
+  // Optimal cloud cover during bright day is ~0.80, but midday overcast (~0.56) stays well below dawn (~0.95)
+  const cloudRelief = asymGaussian(c, 0.8, 0.48, 0.42);
+  const daylightBase = 0.24 + 0.34 * cloudRelief - 0.18 * middayHarshness * (1 - c);
 
   // Night baseline smoothly modulated by moon illumination and closeness to twilight
-  const nightBase = sunAltDeg < -6 ? 0.56 + 0.14 * (moonIllum / 100) + 0.1 * Math.exp(-Math.abs(sunAltDeg + 6) / 18) : 0;
+  const nightBase =
+    sunAltDeg < -6
+      ? 0.38 + 0.14 * (moonIllum / 100) + 0.08 * Math.exp(-Math.abs(sunAltDeg + 6) / 14)
+      : 0;
 
   let index: number;
   if (sunAltDeg < -6) {
     index = Math.max(nightBase, goldenBell);
   } else {
-    index = Math.max(daylightBase, 0.38 + 0.62 * goldenBell);
+    index = Math.max(daylightBase, 0.28 + 0.68 * goldenBell);
   }
-  index = clamp(index, 0.15, 1.0);
+  index = clamp(index, 0.12, 1.0);
 
   let label = 'Gündüz';
   let detail = `Bulut %${Math.round(cloudPct)}`;
@@ -310,41 +313,48 @@ export function buildHourlyConditions(
     // 1. Pressure (weight 0.28)
     const fPress = pInfo.index;
 
-    // 2. Water Temperature & 24h Stability (weight 0.21)
-    const tempOpt = bandGaussian(waterTempC, [7, 13, 22, 28]);
+    // 2. Water Temperature & 24h Stability (weight 0.20) — prime coastal metabolism 15.5–21.5°C
+    const tempOpt = bandGaussian(waterTempC, [6, 15.5, 21.5, 28]);
     const tempShock = Math.exp(-(waterTempDelta24h * waterTempDelta24h) / 6.5);
-    const fTemp = clamp(tempOpt * (0.72 + 0.28 * tempShock), 0.1, 1.0);
+    const fTemp = clamp(tempOpt * (0.74 + 0.26 * tempShock), 0.1, 1.0);
 
-    // 3. Light / Solar Elevation × Cloud Cover (weight 0.21)
+    // 3. Light / Solar Elevation × Cloud Cover (weight 0.24)
     const fLight = lInfo.index;
 
-    // 4. Wind, Wave & Current (weight 0.20)
-    const windCurve = asymGaussian(w.windSpeedKmh, 13.5, 11.5, 14.5);
-    let waveCurve = 0.82;
+    // 4. Wind, Wave, Current & Onshore/Offshore Coastal Effect (weight 0.20)
+    const windCurve = asymGaussian(w.windSpeedKmh, 15.0, 9.5, 13.5);
+    let waveCurve = 0.72;
     if (waveHeightM !== null) {
-      waveCurve = asymGaussian(waveHeightM, 0.55, 0.55, 0.72);
+      waveCurve = asymGaussian(waveHeightM, 0.6, 0.42, 0.65);
     }
-    let currentBoost = 0.55;
+    let currentBoost = 0.48;
     if (currentSpeedMs !== null) {
-      currentBoost = asymGaussian(currentSpeedMs, 0.4, 0.35, 0.65);
+      currentBoost = asymGaussian(currentSpeedMs, 0.4, 0.3, 0.55);
     }
     const seaLevelBonus =
-      seaLevelDelta3h !== null ? clamp(Math.abs(seaLevelDelta3h) / 0.1, 0, 1) * 0.12 : 0;
+      seaLevelDelta3h !== null ? clamp(Math.abs(seaLevelDelta3h) / 0.1, 0, 1) * 0.1 : 0;
+    const coastalDirMod =
+      coastalWind.relation === 'onshore' && w.windSpeedKmh >= 8 && w.windSpeedKmh <= 28
+        ? 0.08
+        : coastalWind.relation === 'offshore'
+        ? -0.08
+        : 0;
     const fWindMarine = clamp(
-      windCurve * 0.5 + waveCurve * 0.32 + currentBoost * 0.18 + seaLevelBonus,
+      windCurve * 0.5 + waveCurve * 0.32 + currentBoost * 0.18 + seaLevelBonus + coastalDirMod,
       0.06,
       1.0
     );
 
     // 5. Continuous Solunar Force (weight 0.10) + Golden Hour synergy
     const synergyBonus =
-      solunarForce > 0.6 && (isGoldenHour || isTwilight) ? 0.06 : 0;
+      solunarForce > 0.65 && (isGoldenHour || isTwilight) ? 0.05 : 0;
 
-    // Weighted Convex Sum -> Smooth [15..95] Scale
+    // Weighted Convex Sum -> Realistic Non-Inflated Power Curve [10..93]
+    // Ordinary winter midday sits ~45-58%; strong dawn/dusk ~68-78%; 85%+ reserved for true prime alignments!
     let combined =
-      0.28 * fPress +
-      0.21 * fTemp +
-      0.21 * fLight +
+      0.26 * fPress +
+      0.20 * fTemp +
+      0.24 * fLight +
       0.20 * fWindMarine +
       0.10 * solunarForce +
       synergyBonus;
@@ -378,7 +388,8 @@ export function buildHourlyConditions(
       safetyWarnings.push(`Kuvvetli yağış (${w.precipMm.toFixed(1)} mm/s).`);
     }
 
-    const finalScore = clamp(Math.round(12 + combined * 84), 10, 95);
+    const shaped = Math.pow(clamp(combined, 0.05, 1.0), 1.55);
+    const finalScore = clamp(Math.round(5 + shaped * 88), 6, 93);
 
     // Transparent Pro Factors
     const factors: ScoreFactor[] = [
@@ -693,10 +704,11 @@ export function scoreSpeciesAtHour(
     fSolunar = clamp(fSolunar * 0.6 + (1 - hour.moonIllumination / 100) * 0.4, 0, 1);
   }
 
-  // Combined species activity score (tuned so golden/peak hours stand out clearly above baseline hours)
+  // Combined species activity score (realistic spread without artificial inflation)
   const envIndex =
     0.24 * fPress + 0.34 * fLight + 0.22 * fWind + 0.12 * fSolunar + 0.08 * tempMatch;
-  let rawScore = presencePct * 0.38 + envIndex * 56;
+  const shapedEnv = Math.pow(clamp(envIndex, 0.05, 1.0), 1.4);
+  let rawScore = presencePct * 0.3 + shapedEnv * 54;
 
   // Enforce real habitat depth gate when reliable bathymetry is known (>= 2.5m):
   // prevents 2m shore fish (e.g. İskorpit/Levrek) from scoring 65% in 100m-2000m open sea!
